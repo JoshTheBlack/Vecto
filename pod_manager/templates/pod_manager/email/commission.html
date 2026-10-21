@@ -28,19 +28,21 @@ episode_url (released, when published), currency, expiry_days.
     {% endif %}
 {% endif %}
 
-<div class="summary">
-    <table>
-        <tr><td class="label">Pick</td><td><strong>{{ c.pick }}</strong></td></tr>
-        {% if c.version_name %}<tr><td class="label">Version</td><td>{{ c.version_name }}</td></tr>{% endif %}
-        {% if c.quoted_price is not None %}<tr><td class="label">Price</td><td>{{ c.quoted_price|money:currency }}</td></tr>{% endif %}
-        <tr><td class="label">Reference</td><td>{{ c.reference }}</td></tr>
+{% with text=theme.surface_text_color|default:"#f8f9fa" muted=theme.surface_muted_text_color|default:"#adb5bd" %}
+<div class="summary" style="background-color: {{ theme.surface_bg_color|default:'#1e1e1e' }}; border: 1px solid {{ theme.border_color|default:'#343a40' }}; border-left: 4px solid {{ theme.primary_color|default:'#ffc107' }}; border-radius: 8px; padding: 14px 18px; margin: 18px 0;">
+    <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse: collapse;">
+        <tr><td class="label" style="color: {{ muted }}; padding: 3px 16px 3px 0;">Pick</td><td style="color: {{ text }};"><strong>{{ c.pick }}</strong></td></tr>
+        {% if c.version_name %}<tr><td class="label" style="color: {{ muted }}; padding: 3px 16px 3px 0;">Version</td><td style="color: {{ text }};">{{ c.version_name }}</td></tr>{% endif %}
+        {% if c.quoted_price is not None %}<tr><td class="label" style="color: {{ muted }}; padding: 3px 16px 3px 0;">Price</td><td style="color: {{ text }};">{{ c.quoted_price|money:currency }}</td></tr>{% endif %}
+        <tr><td class="label" style="color: {{ muted }}; padding: 3px 16px 3px 0;">Reference</td><td style="color: {{ text }};">{{ c.reference }}</td></tr>
         {% if kind == 'new_request' %}
-        <tr><td class="label">From</td><td>{{ c.requester_name|default:'(no name)' }} &lt;{{ c.requester_email }}&gt;{% if not c.requester_id %} (guest){% endif %}</td></tr>
-        <tr><td class="label">Credit</td><td>{{ c.credit_display }}</td></tr>
-        {% if c.requester_notes %}<tr><td class="label">Notes</td><td>{{ c.requester_notes|linebreaksbr }}</td></tr>{% endif %}
+        <tr><td class="label" style="color: {{ muted }}; padding: 3px 16px 3px 0;">From</td><td style="color: {{ text }};">{{ c.requester_name|default:'(no name)' }} &lt;<a href="mailto:{{ c.requester_email }}" style="color: {{ theme.primary_color|default:'#ffc107' }};">{{ c.requester_email }}</a>&gt;{% if not c.requester_id %} (guest){% endif %}</td></tr>
+        <tr><td class="label" style="color: {{ muted }}; padding: 3px 16px 3px 0;">Credit</td><td style="color: {{ text }};">{{ c.credit_display }}</td></tr>
+        {% if c.requester_notes %}<tr><td class="label" style="color: {{ muted }}; padding: 3px 16px 3px 0; vertical-align: top;">Notes</td><td style="color: {{ text }};">{{ c.requester_notes|linebreaksbr }}</td></tr>{% endif %}
         {% endif %}
     </table>
 </div>
+{% endwith %}
 
 {% if kind == 'new_request' %}
     <a class="button" href="{{ manage_url }}">Review requests</a>

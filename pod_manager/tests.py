@@ -17760,6 +17760,33 @@ class AttachGuestRequestsTests(TestCase):
                 self.assertEqual(req.session.get('login_next'), nxt if kept else None)
 
 
+class CommissionEmailRenderTests(TestCase):
+    """Emails sit on the theme's SURFACE colour. A light-page theme (white bg,
+    dark surface, like Bald Move's) once rendered the details box in bg_color:
+    light text on white, unreadable."""
+
+    def test_details_box_uses_surface_colours_not_the_page_background(self):
+        from django.core import mail
+        from pod_manager.services.commission_emails import send_commission_email
+        theme = {'bg_color': '#ffffff', 'bg_text_color': '#111111', 'surface_bg_color': '#2b3035',
+                 'surface_text_color': '#f1f1f1', 'surface_muted_text_color': '#aab0b6',
+                 'primary_color': '#0a74b5', 'primary_text_color': '#ffffff', 'border_color': '#555555'}
+        network = Network.objects.create(name='Bald Move', slug='emailtheme', theme_config=theme)
+        owner = User.objects.create_user('emailowner', email='owner@example.com')
+        network.owners.add(owner)
+        c = _commission(network, pick='Testing', status='pending', requester_name='Josh',
+                        requester_email='fan@example.com', requester_notes='Hi')
+        send_commission_email(c, 'new_request')
+        html = mail.outbox[0].alternatives[0][0]
+        summary = html[html.index('<div class="summary"'):html.index('</table>')]
+        self.assertIn('background-color: #2b3035', summary)
+        self.assertNotIn('#ffffff', summary)
+        self.assertIn('color: #f1f1f1', summary)
+        self.assertIn('Testing', summary)
+        footer = re.search(r'\.footer \{[^}]*\}', html).group(0)
+        self.assertNotIn('#ffffff', footer)
+
+
 class CommissionReleasePlanningTests(TestCase):
     """Phase 4: watch dates, the planned release (calendar entry + draft),
     linking episodes, and automatic release when the episode publishes."""

@@ -115,18 +115,53 @@ def traefik_config_api(request):
     expected_token = getattr(settings, 'TRAEFIK_API_TOKEN', None)
     if request.GET.get('token') != expected_token: return HttpResponseForbidden("Unauthorized access.")
 
+    service_url = (getattr(settings, 'TRAEFIK_SERVICE_URL', '') or '').strip()
+    # A service defined in this same provider is referenced without an @provider suffix.
+    service = 'vecto-service' if service_url else (
+        getattr(settings, 'TRAEFIK_SERVICE', '') or 'vecto-service@file')
+    middlewares = list(getattr(settings, 'TRAEFIK_MIDDLEWARES', []) or [])
+    wildcard = getattr(settings, 'TRAEFIK_WILDCARD_DOMAIN', '') or ''
+
     routers = {}
     networks = Network.objects.exclude(custom_domain__isnull=True).exclude(custom_domain__exact='')
 
     for network in networks:
-        routers[f"custom-domain-{network.id}"] = {
+        router = {
             "rule": f"Host(`{network.custom_domain}`)",
             "entryPoints": ["https"],
-            "service": "vecto-service@file",
-            "tls": {"certResolver": "http_resolver"}
+            "service": service,
+            "tls": ({} if _covered_by_wildcard(network.custom_domain, wildcard)
+                    else {"certResolver": "http_resolver"}),
         }
+        if middlewares:
+            router["middlewares"] = list(middlewares)
+        routers[f"custom-domain-{network.id}"] = router
 
-    return JsonResponse({"http": {"routers": routers}})
+    http = {"routers": routers}
+    if service_url:
+        # Always returned, even with no routers, so the service exists before the
+        # first custom domain is added.
+        http["services"] = {
+            "vecto-service": {"loadBalancer": {"servers": [{"url": service_url}]}},
+        }
+    return JsonResponse({"http": http})
+
+
+def _covered_by_wildcard(domain, wildcard):
+    """True if ``*.<wildcard>`` (plus its apex) covers ``domain``. A wildcard
+    certificate matches exactly one label, so ``a.b.<wildcard>`` is NOT covered
+    and keeps its own resolver — a bare ``tls: {}`` there would serve the wrong cert."""
+    if not wildcard:
+        return False
+    domain = domain.strip().lower().rstrip('.')
+    wildcard = wildcard.strip().lower().removeprefix('*.').strip('.')
+    if domain == wildcard:
+        return True
+    suffix = '.' + wildcard
+    if not domain.endswith(suffix):
+        return False
+    label = domain[:-len(suffix)]
+    return bool(label) and '.' not in label
 
 
 @login_required(login_url='/login/')

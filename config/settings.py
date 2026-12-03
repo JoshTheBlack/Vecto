@@ -52,6 +52,17 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Traefik Integration
 TRAEFIK_API_TOKEN = os.environ.get('TRAEFIK_API_TOKEN', 'fallback-dev-token')
+# Service every custom-domain router points at (e.g. vecto-service@docker).
+TRAEFIK_SERVICE = os.environ.get('TRAEFIK_SERVICE', '').strip() or 'vecto-service@file'
+# When set, the HTTP provider also defines a "vecto-service" load balancer pointing at
+# this URL and every custom-domain router uses it (overrides TRAEFIK_SERVICE), so the
+# provider is self-contained. Empty: routers reference TRAEFIK_SERVICE as before.
+TRAEFIK_SERVICE_URL = os.environ.get('TRAEFIK_SERVICE_URL', '').strip()
+# Comma-separated middlewares attached to every custom-domain router (e.g. offline-errors@docker).
+TRAEFIK_MIDDLEWARES = [m.strip() for m in os.environ.get('TRAEFIK_MIDDLEWARES', '').split(',') if m.strip()]
+# Domain a wildcard certificate already covers (apex + one label below it). Matching
+# custom domains get a plain TLS block, so no per-host certificate lands in CT logs.
+TRAEFIK_WILDCARD_DOMAIN = os.environ.get('TRAEFIK_WILDCARD_DOMAIN', '').strip().lower().removeprefix('*.').strip('.')
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")

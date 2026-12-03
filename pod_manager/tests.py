@@ -18029,3 +18029,134 @@ class CommissionEstimateTests(TestCase):
         self.assertIn('~ week of', body)
         self.assertNotIn('Dec 25', body)
         self.assertNotIn('2026-12-25', body)
+
+
+class TraefikConfigApiTests(TestCase):
+    """traefik_config_api: the HTTP-provider routers for network custom domains."""
+
+    def setUp(self):
+        self.client = Client()
+        Network.objects.create(name="Apex", slug="apex", custom_domain="joshtheblack.com")
+        Network.objects.create(name="Sub", slug="sub", custom_domain="Black.JoshTheBlack.com")
+        Network.objects.create(name="Deep", slug="deep", custom_domain="a.b.joshtheblack.com")
+        Network.objects.create(name="Lookalike", slug="lookalike", custom_domain="notjoshtheblack.com")
+        Network.objects.create(name="Other", slug="other", custom_domain="pod.example.org")
+        Network.objects.create(name="Root", slug="root", custom_domain="rootpod.com")
+        Network.objects.create(name="NoDomain", slug="nodomain", custom_domain="")
+
+    def _routers(self, token="tok"):
+        resp = self.client.get(reverse("traefik_config_api"), {"token": token})
+        self.assertEqual(resp.status_code, 200)
+        return {r["rule"]: r for r in resp.json()["http"]["routers"].values()}
+
+    def _router(self, routers, host):
+        return routers[f"Host(`{host}`)"]
+
+    @override_settings(TRAEFIK_API_TOKEN="tok")
+    def test_rejects_bad_token(self):
+        resp = self.client.get(reverse("traefik_config_api"), {"token": "nope"})
+        self.assertEqual(resp.status_code, 403)
+
+    @override_settings(TRAEFIK_API_TOKEN="tok", TRAEFIK_SERVICE_URL="", TRAEFIK_SERVICE="vecto-service@file",
+                       TRAEFIK_MIDDLEWARES=[], TRAEFIK_WILDCARD_DOMAIN="")
+    def test_defaults_match_previous_output(self):
+        routers = self._routers()
+        self.assertEqual(len(routers), 6)  # blank custom_domain is skipped
+        for router in routers.values():
+            self.assertEqual(router["entryPoints"], ["https"])
+            self.assertEqual(router["service"], "vecto-service@file")
+            self.assertEqual(router["tls"], {"certResolver": "http_resolver"})
+            self.assertNotIn("middlewares", router)
+
+    @override_settings(TRAEFIK_API_TOKEN="tok", TRAEFIK_SERVICE_URL="", TRAEFIK_SERVICE="vecto-service@docker",
+                       TRAEFIK_MIDDLEWARES=["offline-errors@docker", "other@file"],
+                       TRAEFIK_WILDCARD_DOMAIN="")
+    def test_service_and_middlewares_from_settings(self):
+        for router in self._routers().values():
+            self.assertEqual(router["service"], "vecto-service@docker")
+            self.assertEqual(router["middlewares"], ["offline-errors@docker", "other@file"])
+
+    @override_settings(TRAEFIK_API_TOKEN="tok", TRAEFIK_SERVICE_URL="", TRAEFIK_SERVICE="vecto-service@file",
+                       TRAEFIK_MIDDLEWARES=[], TRAEFIK_WILDCARD_DOMAIN="joshtheblack.com")
+    def test_wildcard_domain_gets_plain_tls(self):
+        routers = self._routers()
+        self.assertEqual(self._router(routers, "joshtheblack.com")["tls"], {})
+        self.assertEqual(self._router(routers, "Black.JoshTheBlack.com")["tls"], {})
+        # *.joshtheblack.com covers one label only; deeper hosts keep a resolver.
+        self.assertEqual(self._router(routers, "a.b.joshtheblack.com")["tls"],
+                         {"certResolver": "http_resolver"})
+        self.assertEqual(self._router(routers, "notjoshtheblack.com")["tls"],
+                         {"certResolver": "http_resolver"})
+        self.assertEqual(self._router(routers, "pod.example.org")["tls"],
+                         {"certResolver": "http_resolver"})
+        # A root domain outside the wildcard still gets a per-host certificate.
+        self.assertEqual(self._router(routers, "rootpod.com")["tls"],
+                         {"certResolver": "http_resolver"})
+
+    @override_settings(TRAEFIK_API_TOKEN="tok", TRAEFIK_SERVICE_URL="", TRAEFIK_SERVICE="vecto-service@docker",
+                       TRAEFIK_MIDDLEWARES=[], TRAEFIK_WILDCARD_DOMAIN="")
+    def test_no_services_block_without_service_url(self):
+        resp = self.client.get(reverse("traefik_config_api"), {"token": "tok"})
+        self.assertNotIn("services", resp.json()["http"])
+        for router in resp.json()["http"]["routers"].values():
+            self.assertEqual(router["service"], "vecto-service@docker")
+
+    @override_settings(TRAEFIK_API_TOKEN="tok", TRAEFIK_SERVICE_URL="http://192.168.0.136:8008/",
+                       TRAEFIK_SERVICE="vecto-service@docker", TRAEFIK_MIDDLEWARES=["offline-errors@docker"],
+                       TRAEFIK_WILDCARD_DOMAIN="joshtheblack.com")
+    def test_service_url_defines_service_and_overrides_traefik_service(self):
+        resp = self.client.get(reverse("traefik_config_api"), {"token": "tok"})
+        http = resp.json()["http"]
+        self.assertEqual(http["services"], {
+            "vecto-service": {"loadBalancer": {"servers": [{"url": "http://192.168.0.136:8008/"}]}},
+        })
+        routers = {r["rule"]: r for r in http["routers"].values()}
+        self.assertEqual(len(routers), 6)
+        for router in routers.values():
+            self.assertEqual(router["service"], "vecto-service")
+            self.assertEqual(router["middlewares"], ["offline-errors@docker"])
+        # Root domains work either way: the wildcard apex uses the wildcard cert,
+        # any other apex keeps the resolver so Traefik issues its own certificate.
+        self.assertEqual(self._router(routers, "joshtheblack.com")["tls"], {})
+        self.assertEqual(self._router(routers, "rootpod.com")["tls"], {"certResolver": "http_resolver"})
+
+    @override_settings(TRAEFIK_API_TOKEN="tok", TRAEFIK_SERVICE_URL="http://192.168.0.136:8008/",
+                       TRAEFIK_SERVICE="vecto-service@file", TRAEFIK_MIDDLEWARES=[],
+                       TRAEFIK_WILDCARD_DOMAIN="")
+    def test_service_returned_with_no_custom_domains(self):
+        Network.objects.update(custom_domain=None)
+        resp = self.client.get(reverse("traefik_config_api"), {"token": "tok"})
+        self.assertEqual(resp.json(), {"http": {
+            "routers": {},
+            "services": {"vecto-service": {"loadBalancer": {"servers": [{"url": "http://192.168.0.136:8008/"}]}}},
+        }})
+
+
+class TraefikSettingsParsingTests(SimpleTestCase):
+    """The env parsing in config/settings.py for the Traefik provider settings."""
+
+    def _load(self, env):
+        import importlib
+        import os
+        import config.settings as s
+        keys = ("TRAEFIK_SERVICE", "TRAEFIK_SERVICE_URL", "TRAEFIK_MIDDLEWARES", "TRAEFIK_WILDCARD_DOMAIN")
+        clean = {k: v for k, v in os.environ.items() if k not in keys}
+        # Stub load_dotenv so a local .env can't refill the variables under test.
+        with mock.patch.dict(os.environ, {**clean, **env}, clear=True), \
+                mock.patch("dotenv.load_dotenv"):
+            mod = importlib.reload(s)
+            vals = (mod.TRAEFIK_SERVICE, mod.TRAEFIK_SERVICE_URL, mod.TRAEFIK_MIDDLEWARES, mod.TRAEFIK_WILDCARD_DOMAIN)
+        importlib.reload(s)
+        return vals
+
+    def test_defaults(self):
+        self.assertEqual(self._load({}), ("vecto-service@file", "", [], ""))
+
+    def test_parsing(self):
+        self.assertEqual(
+            self._load({"TRAEFIK_SERVICE": " vecto-service@docker ",
+                        "TRAEFIK_SERVICE_URL": " http://192.168.0.136:8008/ ",
+                        "TRAEFIK_MIDDLEWARES": " offline-errors@docker, ,b@file,",
+                        "TRAEFIK_WILDCARD_DOMAIN": "*.JoshTheBlack.com."}),
+            ("vecto-service@docker", "http://192.168.0.136:8008/", ["offline-errors@docker", "b@file"], "joshtheblack.com"),
+        )

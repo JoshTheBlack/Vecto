@@ -32,6 +32,11 @@ RUN apt-get update && apt-get install -y \
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Fail the build if the dependency set is broken: inconsistent metadata, or a module
+# the Celery worker imports at startup is missing (kombu 5.7 needs `packaging`).
+RUN pip check \
+    && python -c "import kombu.transport.redis, celery, django_celery_beat, redis, packaging"
+
 COPY . /app/
 
 # Expose port 8000 for Hypercorn

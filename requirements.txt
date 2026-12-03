@@ -16,6 +16,8 @@ psycopg[binary]
 celery
 redis
 django-celery-beat
+# kombu.transport.redis (kombu >= 5.7) imports `packaging` without declaring it.
+packaging
 django-cryptography
 cryptography
 

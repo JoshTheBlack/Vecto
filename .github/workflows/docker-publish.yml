@@ -35,6 +35,47 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      # Build once into the runner's Docker and check the image before anything is
+      # pushed. Requirements float, so a new upstream release can break the image
+      # (588b1c8 shipped a kombu that couldn't import); a failure here stops the push
+      # and :latest stays on the last good image.
+      - name: Build image for checks
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          load: true
+          tags: vecto:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start a Celery worker inside the image
+        run: |
+          docker network create ci
+          docker run -d --name redis --network ci redis:7-alpine
+          docker run -d --name worker --network ci \
+            -e DEBUG=False -e DJANGO_SECRET_KEY=ci -e REDIS_URL=redis://redis:6379/0 \
+            vecto:ci celery -A config worker --loglevel=info --concurrency=1
+          for i in $(seq 1 30); do
+            if docker exec worker celery -A config inspect ping --timeout 2 >/dev/null 2>&1; then
+              echo "Worker started and answered ping."; exit 0
+            fi
+            [ "$(docker inspect -f '{{.State.Running}}' worker)" = "true" ] || break
+            sleep 2
+          done
+          echo "::error::Celery worker did not start inside the image"
+          docker logs worker
+          exit 1
+
+      - name: Load the web app inside the image
+        run: |
+          docker run --rm -e DEBUG=False -e DJANGO_SECRET_KEY=ci -e REDIS_URL=redis://redis:6379/0 \
+            vecto:ci sh -c 'python manage.py check && python -c "import config.asgi"'
+
+      - name: Run the test suite inside the image
+        run: |
+          docker run --rm -e DEBUG=IDE -e DJANGO_SECRET_KEY=ci vecto:ci sh -c \
+            'pip install -q --root-user-action=ignore -r requirements-dev.txt && python manage.py test pod_manager --parallel 1'
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v5
         with:

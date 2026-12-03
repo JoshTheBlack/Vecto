@@ -124,6 +124,9 @@
             }
             currentSchema = data;
             renderDetail(data, {});
+        }).catch(() => {
+            detailBody.innerHTML = "";
+            detailBody.appendChild(el("div", "ac-import-error", "Could not reach the server."));
         });
     }
 
@@ -361,7 +364,7 @@
                     results.appendChild(b);
                 });
                 results.hidden = !results.children.length;
-            });
+            }).catch(() => { results.hidden = true; });
         }, 300);
         inp.addEventListener("input", search);
         document.addEventListener("click", (e) => { if (!wrap.contains(e.target)) results.hidden = true; });
@@ -455,6 +458,10 @@
                 cmdline.textContent = data.error || "Fill in the required fields to build the command line.";
                 cmdline.dataset.cmd = "";
             }
+        }).catch(() => {
+            cmdline.classList.add("ac-invalid");
+            cmdline.textContent = "Could not reach the server.";
+            cmdline.dataset.cmd = "";
         });
     }, 250);
 
@@ -482,6 +489,14 @@
                 return;
             }
             startPolling(data.run_id, currentName);
+        }).catch(() => {
+            // Non-JSON reply (proxy error / offline page) or network failure:
+            // without this the button stays on "Dispatching…" forever.
+            btn.innerHTML = orig;
+            updateExecuteEnabled();
+            showLogPane(currentName);
+            appendRawLine("[ERROR] Could not reach the server.", "error");
+            setLogStatus("failed");
         });
     }
 
@@ -578,6 +593,10 @@
                 setLogStatus(status);
             }
             poll.timer = setTimeout(doPoll, 1500);
+        }).catch(() => {
+            // Transient non-JSON reply (e.g. offline page mid-deploy): keep polling
+            // like a non-OK reply instead of silently stopping for good.
+            if (!poll.done) poll.timer = setTimeout(doPoll, 3000);
         });
     }
 
@@ -589,7 +608,7 @@
             currentSchema.recent_runs = data.recent_runs;
             const list = $("#ac-cmd-runs");
             if (list) renderRunList(list, data.recent_runs || []);
-        });
+        }).catch(() => {});
     }
 
     // Cancel a queued/running run: revoke the live task and clear the row (also the
@@ -605,6 +624,9 @@
             if (poll.id === runId) { stopPolling(); setLogStatus("failed"); }
             refreshRecentRuns();
             if (histModalEl && histModalEl.classList.contains("show")) loadHistory();
+        }).catch(() => {
+            if (btn) { btn.disabled = false; btn.textContent = "Cancel"; }
+            window.alert("Could not reach the server.");
         });
     }
 
@@ -679,6 +701,10 @@
                     if (data.result_summary) detail.appendChild(renderSummary(data.result_summary));
                     const pre = el("pre", null, data.log || "(no output captured)");
                     detail.appendChild(pre);
+                }).catch(() => {
+                    loaded = false;
+                    detail.innerHTML = "";
+                    detail.appendChild(el("div", "ac-runs-empty", "Could not reach the server."));
                 });
             }
         });
@@ -707,7 +733,7 @@
             renderDetail(data, buildPrefill(run, data));
             window.scrollTo({ top: 0, behavior: "smooth" });
             if (historyModal) historyModal.hide();
-        });
+        }).catch(() => {});
     }
 
     function buildPrefill(run, schema) {
@@ -761,6 +787,9 @@
         getJSON(url.history() + "?" + params.toString()).then(({ ok, data }) => {
             if (!ok) { list.innerHTML = ""; list.appendChild(el("div", "ac-runs-empty", "Failed to load.")); return; }
             renderRunList(list, data.runs || [], true);
+        }).catch(() => {
+            list.innerHTML = "";
+            list.appendChild(el("div", "ac-runs-empty", "Could not reach the server."));
         });
     }
 })();

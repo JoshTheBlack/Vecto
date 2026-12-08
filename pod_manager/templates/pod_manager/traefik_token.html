@@ -1,0 +1,164 @@
+{% extends base_template|default:"pod_manager/base.html" %}
+
+{% block content %}
+{% comment %}
+hx-history="false": htmx must never snapshot this page (the generate response
+holds the plaintext token). The generate form opts out of boost for the same
+reason, so that POST is a plain page load whose response is never cached.
+{% endcomment %}
+<div hx-history="false">
+<div class="d-flex align-items-center justify-content-between mb-3">
+    <h4 class="mb-0"><i class="bi bi-key-fill me-2" style="color:var(--vecto-primary);"></i>Traefik provider token</h4>
+    <a href="{% url 'admin_console' %}" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-sliders me-1"></i>Admin Console
+    </a>
+</div>
+
+{% if error %}
+<div class="alert alert-danger py-2">{{ error }}</div>
+{% endif %}
+
+{% if new_token %}
+<div class="card mb-3 border-warning">
+    <div class="card-body">
+        <h5 class="card-title"><i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>New token (…{{ new_row.hint }}): copy it now</h5>
+        <p class="mb-2">It is shown only on this page and is not stored anywhere in Vecto; only its SHA-256 is kept. If it is lost, generate another.</p>
+        <div class="input-group mb-2">
+            <input type="text" class="form-control font-monospace" id="tt-new-token" value="{{ new_token }}" readonly autocomplete="off" spellcheck="false">
+            <button class="btn btn-outline-secondary" type="button" id="tt-copy"><i class="bi bi-clipboard me-1"></i>Copy</button>
+        </div>
+        <p class="mb-1 small">Put it in Traefik's static config, then restart Traefik:</p>
+        <pre class="small mb-0 p-2" style="background:rgba(0,0,0,0.25);">providers:
+  http:
+    headers:
+      Authorization: "Bearer &lt;token&gt;"</pre>
+    </div>
+</div>
+{% endif %}
+
+<div class="row g-3 mb-3">
+    <div class="col-md-6">
+        <div class="card h-100"><div class="card-body">
+            <h6 class="card-title">Status</h6>
+            {% if managed %}
+                {% if valid_count %}
+                <p class="mb-1"><i class="bi bi-check-circle-fill text-success me-1"></i>{{ valid_count }} valid token{{ valid_count|pluralize }}, managed in Vecto.</p>
+                {% else %}
+                <p class="mb-1"><i class="bi bi-x-octagon-fill text-danger me-1"></i>No valid token: the endpoint refuses every request.</p>
+                {% endif %}
+            {% elif env_in_use %}
+                <p class="mb-1"><i class="bi bi-exclamation-circle-fill text-warning me-1"></i>Using the bootstrap token from <code>TRAEFIK_API_TOKEN</code>. Generate a token here to replace it.</p>
+            {% else %}
+                <p class="mb-1"><i class="bi bi-x-octagon-fill text-danger me-1"></i>No token configured: the endpoint refuses every request.</p>
+            {% endif %}
+            {% if env_ignored %}
+            <p class="mb-1 small text-warning"><code>TRAEFIK_API_TOKEN</code> is still set in the environment but is ignored now that Vecto manages the token. Remove it.</p>
+            {% endif %}
+            <p class="mb-0 small">Source allowlist:
+                {% if cidrs_configured %}{% if cidrs %}{{ cidrs|join:", " }}{% else %}<span class="text-danger">set but no valid entry; every request refused</span>{% endif %}
+                {% else %}not set (any source; token still required){% endif %}
+            </p>
+        </div></div>
+    </div>
+    <div class="col-md-6">
+        <div class="card h-100"><div class="card-body">
+            <h6 class="card-title">Last successful fetch</h6>
+            {% if last_fetch %}
+            <p class="mb-0">{{ last_fetch.last_used_at|date:"Y-m-d H:i:s" }} ({{ last_fetch.last_used_at|timesince }} ago)
+                from <code>{{ last_fetch.last_used_ip|default:"?" }}</code> via {{ last_fetch.last_used_via }}
+                using token …{{ last_fetch.hint|default:"(env import)" }}</p>
+            <p class="mb-0 small" style="color:var(--vecto-surface-muted);">Traefik polls every 15 s; this is updated at most once a minute.</p>
+            {% elif env_in_use %}
+            <p class="mb-0 small">Not tracked for the bootstrap environment token.</p>
+            {% else %}
+            <p class="mb-0 small">None recorded.</p>
+            {% endif %}
+        </div></div>
+    </div>
+</div>
+
+<div class="card mb-3"><div class="card-body">
+    <h6 class="card-title">Generate a new token</h6>
+    <form method="post" action="{% url 'traefik_token_generate' %}" hx-boost="false" class="d-flex flex-wrap align-items-end gap-2">
+        {% csrf_token %}
+        <div>
+            <label class="form-label small mb-1" for="tt-grace">Existing tokens stay valid for</label>
+            <select class="form-select form-select-sm" name="grace_minutes" id="tt-grace">
+                {% for minutes, label in grace_choices %}
+                <option value="{{ minutes }}"{% if minutes == default_grace %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-arrow-repeat me-1"></i>Generate</button>
+    </form>
+    <p class="small mt-2 mb-0" style="color:var(--vecto-surface-muted);">During the grace period Traefik can keep using the old token while its config is edited. If Traefik's request is refused it keeps the routes it already has, so a short gap only delays new custom domains.</p>
+</div></div>
+
+<div class="card mb-3"><div class="card-body">
+    <h6 class="card-title">Tokens</h6>
+    {% if tokens %}
+    <div class="table-responsive"><table class="table table-sm mb-0">
+        <thead><tr><th>Token</th><th>Created</th><th>State</th><th>Last used</th><th></th></tr></thead>
+        <tbody>
+        {% for t in tokens %}
+        <tr>
+            <td><code>…{{ t.hint|default:"(env)" }}</code>{% if t.source == "environment" %} <span class="small">imported from env</span>{% endif %}</td>
+            <td>{{ t.created_at|date:"Y-m-d H:i" }}{% if t.created_by %} by {{ t.created_by.username }}{% endif %}</td>
+            <td>
+                {% if t.revoked_at %}revoked {{ t.revoked_at|date:"Y-m-d H:i" }}
+                {% elif not t.valid %}expired {{ t.expires_at|date:"Y-m-d H:i" }}
+                {% elif t.expires_at %}<span class="text-warning">valid until {{ t.expires_at|date:"Y-m-d H:i" }}</span>
+                {% else %}<span class="text-success">valid</span>{% endif %}
+            </td>
+            <td>{% if t.last_used_at %}{{ t.last_used_at|date:"Y-m-d H:i" }} ({{ t.last_used_via }}){% else %}never{% endif %}</td>
+            <td class="text-end">
+                {% if t.valid %}
+                <form method="post" action="{% url 'traefik_token_revoke' t.pk %}" class="d-inline"
+                      hx-confirm="Revoke this token now? Traefik requests using it will be refused.">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-outline-danger">Revoke</button>
+                </form>
+                {% endif %}
+            </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}
+    <p class="mb-0 small">No token has been generated in Vecto yet.</p>
+    {% endif %}
+</div></div>
+
+<div class="card"><div class="card-body">
+    <h6 class="card-title">Recent rejected requests</h6>
+    {% if rejections %}
+    <div class="table-responsive"><table class="table table-sm mb-0">
+        <thead><tr><th>Time</th><th>Source IP</th><th>Reason</th><th>Sent as</th></tr></thead>
+        <tbody>
+        {% for r in rejections %}
+        <tr><td>{{ r.created_at|date:"Y-m-d H:i:s" }}</td><td><code>{{ r.ip|default:"?" }}</code></td><td>{{ r.get_reason_display }}</td><td>{{ r.via|default:"-" }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}
+    <p class="mb-0 small">None.</p>
+    {% endif %}
+</div></div>
+</div>
+
+{% if new_token %}
+<script>
+(function () {
+    var btn = document.getElementById('tt-copy');
+    var input = document.getElementById('tt-new-token');
+    if (!btn || !input) return;
+    btn.addEventListener('click', function () {
+        input.select();
+        if (navigator.clipboard) {
+            navigator.clipboard.writeText(input.value).then(function () { btn.textContent = 'Copied'; });
+        }
+    });
+})();
+</script>
+{% endif %}
+{% endblock %}

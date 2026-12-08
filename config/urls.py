@@ -103,6 +103,9 @@ urlpatterns = [
     path('admin-console/runs/', views.admin_console_history, name='admin_console_history'),
     path('admin-console/run/<uuid:run_id>/', views.admin_console_run_detail, name='admin_console_run_detail'),
     path('admin-console/lookup/episodes/', views.admin_console_episode_search, name='admin_console_episode_search'),
+    path('admin-console/traefik-token/', views.traefik_token_page, name='traefik_token_page'),
+    path('admin-console/traefik-token/generate/', views.traefik_token_generate, name='traefik_token_generate'),
+    path('admin-console/traefik-token/<int:token_id>/revoke/', views.traefik_token_revoke, name='traefik_token_revoke'),
 ]
 
 urlpatterns += [

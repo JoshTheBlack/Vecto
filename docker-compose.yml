@@ -1,11 +1,16 @@
 services:
   traefik:
-    image: traefik:v3.0
+    # v3.8: providers.http.headers (used below) is documented from the v3.8 reference.
+    image: traefik:v3.8
     command:
       - "--providers.docker=true"
       - "--providers.docker.exposedbydefault=false"
       - "--providers.docker.network=vecto_proxy"
-      - "--providers.http.endpoint=http://web:8000/api/traefik-config/?token=${TRAEFIK_API_TOKEN}"
+      # The token goes in a header, never the URL (URLs land in access logs). Generate it
+      # in Vecto (Admin Console -> Traefik Token) and put it in TRAEFIK_PROVIDER_TOKEN.
+      # See docs/traefik-provider-auth.md.
+      - "--providers.http.endpoint=http://web:8000/api/traefik-config/"
+      - "--providers.http.headers.Authorization=Bearer ${TRAEFIK_PROVIDER_TOKEN}"
       - "--providers.http.pollInterval=15s"
       - "--entrypoints.web.address=:80"
       - "--entrypoints.websecure.address=:443"

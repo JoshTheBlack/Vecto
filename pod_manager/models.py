@@ -2037,3 +2037,66 @@ class CommandRun(models.Model):
         if self.started_at and self.finished_at:
             return (self.finished_at - self.started_at).total_seconds()
         return None
+
+
+class TraefikProviderToken(models.Model):
+    """A bearer token Traefik's HTTP provider sends to ``/api/traefik-config/``.
+
+    Only the SHA-256 of the token is stored: Vecto checks it and never reads it
+    back, so a database or backup leak gives nothing usable, and it does not
+    depend on ``CRYPTOGRAPHY_KEY``. The plaintext is shown once when generated
+    (see services/traefik_auth.py, docs/traefik-provider-auth.md).
+
+    A token is valid while it is not revoked and ``expires_at`` is unset or in
+    the future. Generating a new token gives the older ones an ``expires_at``
+    (the rotation grace period).
+    """
+
+    class Source(models.TextChoices):
+        GENERATED   = 'generated',   'Generated in Vecto'
+        ENVIRONMENT = 'environment', 'Imported from TRAEFIK_API_TOKEN'
+
+    token_hash = models.CharField(max_length=64, unique=True)
+    hint = models.CharField(max_length=8, blank=True, help_text="Last characters of the token, to tell tokens apart.")
+    source = models.CharField(max_length=20, choices=Source.choices, default=Source.GENERATED)
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+',
+    )
+    expires_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    last_used_ip = models.GenericIPAddressField(null=True, blank=True)
+    last_used_via = models.CharField(max_length=10, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Traefik token …{self.hint} ({self.created_at:%Y-%m-%d})"
+
+    def is_valid(self, now=None):
+        now = now or timezone.now()
+        return self.revoked_at is None and (self.expires_at is None or self.expires_at > now)
+
+
+class TraefikProviderRejection(models.Model):
+    """A refused request to ``/api/traefik-config/``: when, from where, why.
+    Never the token that was sent. Pruned to the newest few rows."""
+
+    class Reason(models.TextChoices):
+        SOURCE        = 'source',        'Source address not allowed'
+        MISSING       = 'missing',       'No token sent'
+        INVALID       = 'invalid',       'Wrong or expired token'
+        NOT_CONFIGURED = 'not_configured', 'No token configured'
+
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    reason = models.CharField(max_length=20, choices=Reason.choices)
+    via = models.CharField(max_length=10, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.created_at:%Y-%m-%d %H:%M:%S} {self.ip} {self.reason}"

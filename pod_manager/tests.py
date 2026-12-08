@@ -12821,6 +12821,8 @@ class BoostOptOutContractTests(SimpleTestCase):
     # is the intended result.
     ALLOWED_FORM_OPT_OUTS = {
         'commission_detail.html': "Pay with PayPal: POSTs to PayPal's checkout (cmd=_xclick) by design.",
+        'traefik_token.html': "Generate: the response holds the plaintext token once; a plain no-store "
+                              "page load keeps it out of htmx history and the pushed URL (superuser-only).",
     }
 
     @property
@@ -18035,6 +18037,7 @@ class TraefikConfigApiTests(TestCase):
     """traefik_config_api: the HTTP-provider routers for network custom domains."""
 
     def setUp(self):
+        cache.clear()
         self.client = Client()
         Network.objects.create(name="Apex", slug="apex", custom_domain="joshtheblack.com")
         Network.objects.create(name="Sub", slug="sub", custom_domain="Black.JoshTheBlack.com")
@@ -18045,7 +18048,7 @@ class TraefikConfigApiTests(TestCase):
         Network.objects.create(name="NoDomain", slug="nodomain", custom_domain="")
 
     def _routers(self, token="tok"):
-        resp = self.client.get(reverse("traefik_config_api"), {"token": token})
+        resp = self.client.get(reverse("traefik_config_api"), HTTP_AUTHORIZATION=f"Bearer {token}")
         self.assertEqual(resp.status_code, 200)
         return {r["rule"]: r for r in resp.json()["http"]["routers"].values()}
 
@@ -18096,7 +18099,7 @@ class TraefikConfigApiTests(TestCase):
     @override_settings(TRAEFIK_API_TOKEN="tok", TRAEFIK_SERVICE_URL="", TRAEFIK_SERVICE="vecto-service@docker",
                        TRAEFIK_MIDDLEWARES=[], TRAEFIK_WILDCARD_DOMAIN="")
     def test_no_services_block_without_service_url(self):
-        resp = self.client.get(reverse("traefik_config_api"), {"token": "tok"})
+        resp = self.client.get(reverse("traefik_config_api"), HTTP_AUTHORIZATION="Bearer tok")
         self.assertNotIn("services", resp.json()["http"])
         for router in resp.json()["http"]["routers"].values():
             self.assertEqual(router["service"], "vecto-service@docker")
@@ -18105,7 +18108,7 @@ class TraefikConfigApiTests(TestCase):
                        TRAEFIK_SERVICE="vecto-service@docker", TRAEFIK_MIDDLEWARES=["offline-errors@docker"],
                        TRAEFIK_WILDCARD_DOMAIN="joshtheblack.com")
     def test_service_url_defines_service_and_overrides_traefik_service(self):
-        resp = self.client.get(reverse("traefik_config_api"), {"token": "tok"})
+        resp = self.client.get(reverse("traefik_config_api"), HTTP_AUTHORIZATION="Bearer tok")
         http = resp.json()["http"]
         self.assertEqual(http["services"], {
             "vecto-service": {"loadBalancer": {"servers": [{"url": "http://192.168.0.136:8008/"}]}},
@@ -18125,7 +18128,7 @@ class TraefikConfigApiTests(TestCase):
                        TRAEFIK_WILDCARD_DOMAIN="")
     def test_service_returned_with_no_custom_domains(self):
         Network.objects.update(custom_domain=None)
-        resp = self.client.get(reverse("traefik_config_api"), {"token": "tok"})
+        resp = self.client.get(reverse("traefik_config_api"), HTTP_AUTHORIZATION="Bearer tok")
         self.assertEqual(resp.json(), {"http": {
             "routers": {},
             "services": {"vecto-service": {"loadBalancer": {"servers": [{"url": "http://192.168.0.136:8008/"}]}}},
@@ -18135,17 +18138,18 @@ class TraefikConfigApiTests(TestCase):
 class TraefikSettingsParsingTests(SimpleTestCase):
     """The env parsing in config/settings.py for the Traefik provider settings."""
 
-    def _load(self, env):
+    KEYS = ("TRAEFIK_SERVICE", "TRAEFIK_SERVICE_URL", "TRAEFIK_MIDDLEWARES", "TRAEFIK_WILDCARD_DOMAIN",
+            "TRAEFIK_API_TOKEN", "TRAEFIK_ALLOWED_CIDRS")
+
+    def _load(self, env, keys=KEYS[:4]):
         import importlib
         import os
         import config.settings as s
-        keys = ("TRAEFIK_SERVICE", "TRAEFIK_SERVICE_URL", "TRAEFIK_MIDDLEWARES", "TRAEFIK_WILDCARD_DOMAIN")
-        clean = {k: v for k, v in os.environ.items() if k not in keys}
+        clean = {k: v for k, v in os.environ.items() if k not in self.KEYS}
         # Stub load_dotenv so a local .env can't refill the variables under test.
-        with mock.patch.dict(os.environ, {**clean, **env}, clear=True), \
-                mock.patch("dotenv.load_dotenv"):
+        with mock.patch.dict(os.environ, {**clean, **env}, clear=True),                 mock.patch("dotenv.load_dotenv"):
             mod = importlib.reload(s)
-            vals = (mod.TRAEFIK_SERVICE, mod.TRAEFIK_SERVICE_URL, mod.TRAEFIK_MIDDLEWARES, mod.TRAEFIK_WILDCARD_DOMAIN)
+            vals = tuple(getattr(mod, k) for k in keys)
         importlib.reload(s)
         return vals
 
@@ -18160,3 +18164,231 @@ class TraefikSettingsParsingTests(SimpleTestCase):
                         "TRAEFIK_WILDCARD_DOMAIN": "*.JoshTheBlack.com."}),
             ("vecto-service@docker", "http://192.168.0.136:8008/", ["offline-errors@docker", "b@file"], "joshtheblack.com"),
         )
+
+    def test_no_fallback_token_and_no_allowlist_by_default(self):
+        # The old 'fallback-dev-token' default is gone: unset means no token at all.
+        self.assertEqual(self._load({}, keys=self.KEYS[4:]), ("", []))
+
+    def test_token_and_cidr_parsing(self):
+        self.assertEqual(
+            self._load({"TRAEFIK_API_TOKEN": "  fake-env-token  ",
+                        "TRAEFIK_ALLOWED_CIDRS": " 192.0.2.0/24, ,2001:db8::/32,"}, keys=self.KEYS[4:]),
+            ("fake-env-token", ["192.0.2.0/24", "2001:db8::/32"]),
+        )
+
+
+from pod_manager.models import TraefikProviderRejection, TraefikProviderToken  # noqa: E402
+import hashlib  # noqa: E402
+from pod_manager.services import traefik_auth  # noqa: E402
+
+# Obvious fakes only: never a real token in tests.
+_FAKE_ENV_TOKEN = "fake-env-token-for-tests"
+
+
+@override_settings(TRAEFIK_API_TOKEN="", TRAEFIK_ALLOWED_CIDRS=[], TRAEFIK_SERVICE_URL="",
+                   TRAEFIK_SERVICE="vecto-service@file", TRAEFIK_MIDDLEWARES=[], TRAEFIK_WILDCARD_DOMAIN="")
+class TraefikProviderAuthTests(TestCase):
+    """Authentication of /api/traefik-config/: hashed DB tokens, env bootstrap,
+    header vs query, grace period, allowlist, fail-closed, rejection log."""
+
+    def setUp(self):
+        cache.clear()
+        self.url = reverse("traefik_config_api")
+        self.admin = User.objects.create_superuser("tt-admin", "tt@example.com", "x")
+
+    def _bearer(self, token, **extra):
+        return self.client.get(self.url, HTTP_AUTHORIZATION=f"Bearer {token}", **extra)
+
+    def _reasons(self):
+        return list(TraefikProviderRejection.objects.values_list("reason", flat=True))
+
+    # ── fail closed ────────────────────────────────────────────────────────
+    def test_nothing_configured_refuses_everything(self):
+        self.assertEqual(self._bearer("anything").status_code, 403)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertEqual(self.client.get(self.url, {"token": "fallback-dev-token"}).status_code, 403)
+        self.assertIn("not_configured", self._reasons())
+
+    def test_all_db_tokens_revoked_fails_closed_even_with_env_set(self):
+        _, row = traefik_auth.generate_token(self.admin, 0)
+        traefik_auth.revoke_token(row)
+        with self.settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN):
+            self.assertEqual(self._bearer(_FAKE_ENV_TOKEN).status_code, 403)
+
+    # ── env bootstrap ──────────────────────────────────────────────────────
+    @override_settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN)
+    def test_missing_token(self):
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertEqual(self._reasons(), ["missing"])
+
+    @override_settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN)
+    def test_wrong_token(self):
+        self.assertEqual(self._bearer("fake-wrong-token").status_code, 403)
+        self.assertEqual(self._reasons(), ["invalid"])
+
+    @override_settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN)
+    def test_header_form(self):
+        resp = self._bearer(_FAKE_ENV_TOKEN)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("routers", resp.json()["http"])
+
+    @override_settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN)
+    def test_bearer_scheme_is_case_insensitive_and_other_schemes_are_no_token(self):
+        self.assertEqual(self.client.get(self.url, HTTP_AUTHORIZATION=f"bearer {_FAKE_ENV_TOKEN}").status_code, 200)
+        self.assertEqual(self.client.get(self.url, HTTP_AUTHORIZATION=f"Basic {_FAKE_ENV_TOKEN}").status_code, 403)
+
+    @override_settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN)
+    def test_query_form_still_works_and_warns_without_the_value(self):
+        with self.assertLogs("pod_manager.services.traefik_auth", "WARNING") as logs:
+            resp = self.client.get(self.url, {"token": _FAKE_ENV_TOKEN})
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(any("deprecated" in line for line in logs.output))
+        self.assertFalse(any(_FAKE_ENV_TOKEN in line for line in logs.output))
+
+    @override_settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN)
+    def test_header_wins_over_query(self):
+        resp = self.client.get(self.url, {"token": _FAKE_ENV_TOKEN}, HTTP_AUTHORIZATION="Bearer fake-wrong-token")
+        self.assertEqual(resp.status_code, 403)
+
+    # ── DB tokens ──────────────────────────────────────────────────────────
+    def test_generated_token_works_and_only_its_hash_is_stored(self):
+        plaintext, row = traefik_auth.generate_token(self.admin)
+        self.assertTrue(plaintext.startswith("vtp_"))
+        self.assertGreaterEqual(len(plaintext), 4 + 43)  # 32 random bytes, urlsafe-b64
+        self.assertEqual(self._bearer(plaintext).status_code, 200)
+        row.refresh_from_db()
+        self.assertEqual(row.token_hash, hashlib.sha256(plaintext.encode()).hexdigest())
+        for field in row._meta.concrete_fields:
+            self.assertNotEqual(str(getattr(row, field.attname)), plaintext)
+        self.assertIsNotNone(row.last_used_at)
+        self.assertEqual((row.last_used_ip, row.last_used_via), ("127.0.0.1", "header"))
+
+    def test_first_generation_imports_env_token_for_the_grace_period(self):
+        with self.settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN):
+            plaintext, _ = traefik_auth.generate_token(self.admin, 15)
+            self.assertEqual(self._bearer(_FAKE_ENV_TOKEN).status_code, 200)
+            self.assertEqual(self._bearer(plaintext).status_code, 200)
+            imported = TraefikProviderToken.objects.get(source="environment")
+            self.assertAlmostEqual(imported.expires_at, timezone.now() + timedelta(minutes=15),
+                                   delta=timedelta(seconds=30))
+            TraefikProviderToken.objects.filter(pk=imported.pk).update(
+                expires_at=timezone.now() - timedelta(seconds=1))
+            self.assertEqual(self._bearer(_FAKE_ENV_TOKEN).status_code, 403)
+            self.assertEqual(self._bearer(plaintext).status_code, 200)
+
+    def test_first_generation_without_grace_drops_env_token_at_once(self):
+        with self.settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN):
+            traefik_auth.generate_token(self.admin, 0)
+            self.assertEqual(self._bearer(_FAKE_ENV_TOKEN).status_code, 403)
+
+    def test_rotation_grace_period(self):
+        old, old_row = traefik_auth.generate_token(self.admin)
+        new, _ = traefik_auth.generate_token(self.admin, 60)
+        old_row.refresh_from_db()
+        self.assertIsNotNone(old_row.expires_at)
+        self.assertEqual(self._bearer(old).status_code, 200)   # inside the grace period
+        self.assertEqual(self._bearer(new).status_code, 200)
+        later = timezone.now() + timedelta(minutes=61)
+        with mock.patch("pod_manager.services.traefik_auth.timezone.now", return_value=later):
+            self.assertEqual(self._bearer(old).status_code, 403)
+            cache.clear()
+            self.assertEqual(self._bearer(new).status_code, 200)
+
+    def test_rotation_without_grace_revokes_old_token(self):
+        old, old_row = traefik_auth.generate_token(self.admin)
+        traefik_auth.generate_token(self.admin, 0)
+        old_row.refresh_from_db()
+        self.assertIsNotNone(old_row.revoked_at)
+        self.assertEqual(self._bearer(old).status_code, 403)
+
+    def test_new_grace_never_extends_an_earlier_expiry(self):
+        _, first = traefik_auth.generate_token(self.admin)
+        traefik_auth.generate_token(self.admin, 15)
+        traefik_auth.generate_token(self.admin, 1440)
+        first.refresh_from_db()
+        self.assertLess(first.expires_at, timezone.now() + timedelta(minutes=16))
+
+    def test_env_token_ignored_once_vecto_manages_tokens(self):
+        traefik_auth.generate_token(self.admin, 0)
+        with self.settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN):
+            self.assertEqual(self._bearer(_FAKE_ENV_TOKEN).status_code, 403)
+
+    def test_comparison_is_constant_time_over_every_candidate(self):
+        tokens = [traefik_auth.generate_token(self.admin, 60)[0] for _ in range(3)]
+        with mock.patch("pod_manager.services.traefik_auth.hmac.compare_digest",
+                        wraps=traefik_auth.hmac.compare_digest) as cmp:
+            self.assertEqual(self._bearer(tokens[-1]).status_code, 200)
+        # Every valid token is compared (no early exit), always via compare_digest.
+        self.assertEqual(cmp.call_count, 3)
+
+    # ── allowlist ──────────────────────────────────────────────────────────
+    @override_settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN, TRAEFIK_ALLOWED_CIDRS=["192.0.2.0/24"])
+    def test_allowlist_uses_remote_addr_only(self):
+        self.assertEqual(self._bearer(_FAKE_ENV_TOKEN, REMOTE_ADDR="192.0.2.10").status_code, 200)
+        self.assertEqual(self._bearer(_FAKE_ENV_TOKEN, REMOTE_ADDR="198.51.100.7").status_code, 403)
+        # A forged X-Forwarded-For from an outside address must not help.
+        resp = self._bearer(_FAKE_ENV_TOKEN, REMOTE_ADDR="198.51.100.8", HTTP_X_FORWARDED_FOR="192.0.2.10")
+        self.assertEqual(resp.status_code, 403)
+        self.assertIn("source", self._reasons())
+
+    @override_settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN, TRAEFIK_ALLOWED_CIDRS=["not-a-cidr"])
+    def test_allowlist_with_only_bad_entries_fails_closed(self):
+        self.assertEqual(self._bearer(_FAKE_ENV_TOKEN).status_code, 403)
+
+    @override_settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN, TRAEFIK_ALLOWED_CIDRS=["192.0.2.0/24"])
+    def test_allowlist_still_requires_the_token(self):
+        self.assertEqual(self._bearer("fake-wrong-token", REMOTE_ADDR="192.0.2.10").status_code, 403)
+
+    # ── rejection log ──────────────────────────────────────────────────────
+    @override_settings(TRAEFIK_API_TOKEN=_FAKE_ENV_TOKEN)
+    def test_rejections_never_record_the_token_and_are_throttled_and_pruned(self):
+        sent = "fake-attacker-token"
+        with self.assertLogs("pod_manager.services.traefik_auth", "WARNING") as logs:
+            self.client.get(self.url, {"token": sent}, REMOTE_ADDR="198.51.100.1")
+            self.client.get(self.url, {"token": sent}, REMOTE_ADDR="198.51.100.1")
+        self.assertEqual(TraefikProviderRejection.objects.count(), 1)  # throttled per IP+reason
+        rej = TraefikProviderRejection.objects.get()
+        self.assertEqual((rej.ip, rej.reason, rej.via), ("198.51.100.1", "invalid", "query"))
+        for field in rej._meta.concrete_fields:
+            self.assertNotIn(sent, str(getattr(rej, field.attname)))
+        self.assertFalse(any(sent in line for line in logs.output))
+        for i in range(traefik_auth.REJECTIONS_KEPT + 5):
+            self._bearer("fake-wrong-token", REMOTE_ADDR=f"198.51.100.{i + 10}")
+        self.assertEqual(TraefikProviderRejection.objects.count(), traefik_auth.REJECTIONS_KEPT)
+
+    # ── staff page ─────────────────────────────────────────────────────────
+    def test_page_requires_superuser(self):
+        staff = User.objects.create_user("tt-staff", password="x", is_staff=True)
+        self.client.force_login(staff)
+        self.assertEqual(self.client.get(reverse("traefik_token_page")).status_code, 403)
+        self.assertEqual(self.client.post(reverse("traefik_token_generate")).status_code, 403)
+        self.assertFalse(TraefikProviderToken.objects.exists())
+
+    def test_page_generate_shows_token_once_and_revoke(self):
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse("traefik_token_page"))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "No token configured")
+
+        resp = self.client.post(reverse("traefik_token_generate"), {"grace_minutes": "60"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("no-store", resp["Cache-Control"])
+        row = TraefikProviderToken.objects.get()
+        plaintext = re.search(r'value="(vtp_[A-Za-z0-9_-]+)"', resp.content.decode()).group(1)
+        self.assertEqual(row.token_hash, hashlib.sha256(plaintext.encode()).hexdigest())
+        self.client.logout()
+        self.assertEqual(self._bearer(plaintext).status_code, 200)
+
+        self.client.force_login(self.admin)
+        again = self.client.get(reverse("traefik_token_page"))
+        self.assertNotContains(again, plaintext)  # shown once only
+
+        self.client.post(reverse("traefik_token_revoke", args=[row.pk]))
+        self.client.logout()
+        self.assertEqual(self._bearer(plaintext).status_code, 403)
+
+    def test_page_rejects_unknown_grace(self):
+        self.client.force_login(self.admin)
+        resp = self.client.post(reverse("traefik_token_generate"), {"grace_minutes": "999999"})
+        self.assertContains(resp, "Pick a grace period.")
+        self.assertFalse(TraefikProviderToken.objects.exists())

@@ -20,6 +20,7 @@ from django.views.decorators.http import require_POST
 from django.shortcuts import get_object_or_404
 
 from ..models import NetworkMembership, Network, PatronProfile, Podcast, Episode, Transcript
+from ..services import traefik_auth
 from ..services.images import image_size_error
 from ..utils import get_membership, validate_public_url
 
@@ -112,8 +113,15 @@ def upload_custom_avatar(request):
 
 
 def traefik_config_api(request):
-    expected_token = getattr(settings, 'TRAEFIK_API_TOKEN', None)
-    if request.GET.get('token') != expected_token: return HttpResponseForbidden("Unauthorized access.")
+    """Dynamic config for Traefik's HTTP provider. Auth lives in
+    services/traefik_auth.py: Bearer token (hashed in the DB), optional source
+    allowlist, fails closed when nothing is configured."""
+    ok, reason, via, token_row = traefik_auth.authenticate(request)
+    ip = traefik_auth.client_ip(request)
+    if not ok:
+        traefik_auth.record_rejection(ip, reason, via)
+        return HttpResponseForbidden("Unauthorized access.")
+    traefik_auth.record_success(token_row, ip, via)
 
     service_url = (getattr(settings, 'TRAEFIK_SERVICE_URL', '') or '').strip()
     # A service defined in this same provider is referenced without an @provider suffix.

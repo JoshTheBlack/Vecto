@@ -109,6 +109,8 @@ from .admin_console import (
     episode_search as admin_console_episode_search,
 )
 
+from .traefik_token import traefik_token_page, traefik_token_generate, traefik_token_revoke
+
 from .creator.gdrive_recovery import (
     gdrive_recovery_files,
     gdrive_recovery_run,

@@ -51,7 +51,14 @@ WHISPER_KEEP_SOURCE_AUDIO = os.getenv("WHISPER_KEEP_SOURCE_AUDIO", "False") == "
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Traefik Integration
-TRAEFIK_API_TOKEN = os.environ.get('TRAEFIK_API_TOKEN', 'fallback-dev-token')
+# The provider token is managed in Vecto (Admin Console → Traefik token; stored as a
+# SHA-256). TRAEFIK_API_TOKEN is only a bootstrap token, honoured until the first
+# token is generated there. No default: with nothing set the endpoint refuses
+# every request. See docs/traefik-provider-auth.md.
+TRAEFIK_API_TOKEN = os.environ.get('TRAEFIK_API_TOKEN', '').strip()
+# Optional comma-separated CIDRs the provider endpoint answers, checked against
+# REMOTE_ADDR only (never X-Forwarded-For). Empty: any source (token still required).
+TRAEFIK_ALLOWED_CIDRS = [c.strip() for c in os.environ.get('TRAEFIK_ALLOWED_CIDRS', '').split(',') if c.strip()]
 # Service every custom-domain router points at (e.g. vecto-service@docker).
 TRAEFIK_SERVICE = os.environ.get('TRAEFIK_SERVICE', '').strip() or 'vecto-service@file'
 # When set, the HTTP provider also defines a "vecto-service" load balancer pointing at

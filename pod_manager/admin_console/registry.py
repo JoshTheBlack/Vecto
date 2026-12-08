@@ -181,6 +181,13 @@ REGISTRY = {
         name="backup_database",
         category="Maintenance",
     ),
+    "rotate_encryption_keys": CommandSpec(
+        name="rotate_encryption_keys",
+        category="Maintenance",
+        # Re-encrypts EncryptedCharField values with the current CRYPTOGRAPHY_KEY, one
+        # compare-and-swap UPDATE per value; never touches a value it cannot decrypt and
+        # never prints a value. Preview by default; --apply alone executes.
+    ),
     "restore_database_backup": CommandSpec(
         name="restore_database_backup",
         category="Maintenance",

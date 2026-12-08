@@ -1,7 +1,7 @@
-"""Superuser page for the Traefik HTTP-provider token (docs/traefik-provider-auth.md).
+"""Superuser page for Traefik HTTP-provider auth (docs/traefik-provider-auth.md).
 
-GET  /admin-console/traefik-token/                    status page
-POST /admin-console/traefik-token/generate/           new token, shown once in the response
+GET  /admin-console/traefik-token/                    status page (mode, CIDRs, fetches, rejections, tokens)
+POST /admin-console/traefik-token/generate/           new token (token mode), shown once in the response
 POST /admin-console/traefik-token/<id>/revoke/        revoke one token now
 """
 from django.shortcuts import get_object_or_404, redirect, render
@@ -9,7 +9,7 @@ from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET, require_POST
 
-from ..models import TraefikProviderRejection, TraefikProviderToken
+from ..models import TraefikProviderRejection, TraefikProviderStatus, TraefikProviderToken
 from ..services import traefik_auth
 from .staff import superuser_required
 
@@ -19,22 +19,20 @@ def _context(new_token=None, new_row=None, error=None):
     tokens = list(TraefikProviderToken.objects.select_related('created_by')[:20])
     for t in tokens:
         t.valid = t.is_valid(now)
-    managed = bool(tokens) or traefik_auth.db_managed()
-    env_set = bool(traefik_auth.env_token())
-    last_fetch = (TraefikProviderToken.objects.exclude(last_used_at__isnull=True)
-                  .order_by('-last_used_at').first())
-    nets, cidrs_configured = traefik_auth.allowed_networks()
+    mode = traefik_auth.auth_mode()
+    report = traefik_auth.cidr_report()
     return {
+        'mode': mode,
+        'is_network': mode == traefik_auth.MODE_NETWORK,
+        'is_token': mode == traefik_auth.MODE_TOKEN,
+        'problems': traefik_auth.config_problems(),
+        'cidrs': [str(n) for n in report.networks],
+        'cidrs_configured': report.configured,
         'tokens': tokens,
         'valid_count': sum(1 for t in tokens if t.valid),
-        'managed': managed,
-        'env_set': env_set,
-        'env_in_use': env_set and not managed,
-        'env_ignored': env_set and managed,
-        'last_fetch': last_fetch,
+        'status': TraefikProviderStatus.objects.filter(pk=1).first(),
+        'new_addresses': traefik_auth.new_source_addresses(),
         'rejections': TraefikProviderRejection.objects.all()[:traefik_auth.REJECTIONS_KEPT],
-        'cidrs': [str(n) for n in nets],
-        'cidrs_configured': cidrs_configured,
         'grace_choices': traefik_auth.GRACE_CHOICES,
         'default_grace': traefik_auth.DEFAULT_GRACE_MINUTES,
         'new_token': new_token,

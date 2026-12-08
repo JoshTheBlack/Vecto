@@ -2040,25 +2040,20 @@ class CommandRun(models.Model):
 
 
 class TraefikProviderToken(models.Model):
-    """A bearer token Traefik's HTTP provider sends to ``/api/traefik-config/``.
+    """A bearer token for Traefik's HTTP provider in *token* mode
+    (``TRAEFIK_AUTH_MODE=token``; see docs/traefik-provider-auth.md).
 
     Only the SHA-256 of the token is stored: Vecto checks it and never reads it
     back, so a database or backup leak gives nothing usable, and it does not
-    depend on ``CRYPTOGRAPHY_KEY``. The plaintext is shown once when generated
-    (see services/traefik_auth.py, docs/traefik-provider-auth.md).
+    depend on ``CRYPTOGRAPHY_KEY``. The plaintext is shown once when generated.
 
     A token is valid while it is not revoked and ``expires_at`` is unset or in
     the future. Generating a new token gives the older ones an ``expires_at``
-    (the rotation grace period).
+    (the rotation grace period). Ignored entirely in network mode.
     """
-
-    class Source(models.TextChoices):
-        GENERATED   = 'generated',   'Generated in Vecto'
-        ENVIRONMENT = 'environment', 'Imported from TRAEFIK_API_TOKEN'
 
     token_hash = models.CharField(max_length=64, unique=True)
     hint = models.CharField(max_length=8, blank=True, help_text="Last characters of the token, to tell tokens apart.")
-    source = models.CharField(max_length=20, choices=Source.choices, default=Source.GENERATED)
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(
         User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+',
@@ -2067,32 +2062,48 @@ class TraefikProviderToken(models.Model):
     revoked_at = models.DateTimeField(null=True, blank=True)
     last_used_at = models.DateTimeField(null=True, blank=True)
     last_used_ip = models.GenericIPAddressField(null=True, blank=True)
-    last_used_via = models.CharField(max_length=10, blank=True)
 
     class Meta:
         ordering = ['-created_at']
 
     def __str__(self):
-        return f"Traefik token …{self.hint} ({self.created_at:%Y-%m-%d})"
+        return f"Traefik token ...{self.hint} ({self.created_at:%Y-%m-%d})"
 
     def is_valid(self, now=None):
         now = now or timezone.now()
         return self.revoked_at is None and (self.expires_at is None or self.expires_at > now)
 
 
+class TraefikProviderStatus(models.Model):
+    """Single row (pk=1): the last successful provider fetch, in either mode.
+    Refreshed at most once a minute (Traefik polls every 15 s)."""
+
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_success_ip = models.GenericIPAddressField(null=True, blank=True)
+    last_success_mode = models.CharField(max_length=10, blank=True)
+
+    def __str__(self):
+        return f"Traefik provider: last success {self.last_success_at} from {self.last_success_ip}"
+
+
 class TraefikProviderRejection(models.Model):
-    """A refused request to ``/api/traefik-config/``: when, from where, why.
-    Never the token that was sent. Pruned to the newest few rows."""
+    """A refused request to ``/api/traefik-config/``: when, from where, in which
+    mode, why. Never any token that was sent. Pruned to the newest few rows."""
 
     class Reason(models.TextChoices):
-        SOURCE        = 'source',        'Source address not allowed'
-        MISSING       = 'missing',       'No token sent'
-        INVALID       = 'invalid',       'Wrong or expired token'
-        NOT_CONFIGURED = 'not_configured', 'No token configured'
+        NO_MODE  = 'no_mode',  'TRAEFIK_AUTH_MODE not set or invalid'
+        NO_CIDRS = 'no_cidrs', 'No valid TRAEFIK_ALLOWED_CIDRS'
+        NO_TOKEN = 'no_token', 'No valid token generated'
+        SOURCE   = 'source',   'Source address not allowed'
+        MISSING  = 'missing',  'No Bearer token sent'
+        INVALID  = 'invalid',  'Wrong, expired or revoked token'
 
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     ip = models.GenericIPAddressField(null=True, blank=True)
+    mode = models.CharField(max_length=10, blank=True)
     reason = models.CharField(max_length=20, choices=Reason.choices)
+    # How a token was offered (token mode): 'header', 'query' (no longer
+    # accepted) or ''. The token itself is never stored.
     via = models.CharField(max_length=10, blank=True)
 
     class Meta:

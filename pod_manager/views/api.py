@@ -114,14 +114,14 @@ def upload_custom_avatar(request):
 
 def traefik_config_api(request):
     """Dynamic config for Traefik's HTTP provider. Auth lives in
-    services/traefik_auth.py: Bearer token (hashed in the DB), optional source
-    allowlist, fails closed when nothing is configured."""
-    ok, reason, via, token_row = traefik_auth.authenticate(request)
+    services/traefik_auth.py: network mode (source CIDRs) or token mode (Bearer,
+    hashed in the DB), never both; fails closed when not configured."""
+    result = traefik_auth.authenticate(request)
     ip = traefik_auth.client_ip(request)
-    if not ok:
-        traefik_auth.record_rejection(ip, reason, via)
+    if not result.ok:
+        traefik_auth.record_rejection(result, ip)
         return HttpResponseForbidden("Unauthorized access.")
-    traefik_auth.record_success(token_row, ip, via)
+    traefik_auth.record_success(result, ip)
 
     service_url = (getattr(settings, 'TRAEFIK_SERVICE_URL', '') or '').strip()
     # A service defined in this same provider is referenced without an @provider suffix.

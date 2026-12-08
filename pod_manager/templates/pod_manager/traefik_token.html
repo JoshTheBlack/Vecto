@@ -8,7 +8,7 @@ reason, so that POST is a plain page load whose response is never cached.
 {% endcomment %}
 <div hx-history="false">
 <div class="d-flex align-items-center justify-content-between mb-3">
-    <h4 class="mb-0"><i class="bi bi-key-fill me-2" style="color:var(--vecto-primary);"></i>Traefik provider token</h4>
+    <h4 class="mb-0"><i class="bi bi-diagram-3-fill me-2" style="color:var(--vecto-primary);"></i>Traefik provider access</h4>
     <a href="{% url 'admin_console' %}" class="btn btn-sm btn-outline-secondary">
         <i class="bi bi-sliders me-1"></i>Admin Console
     </a>
@@ -18,16 +18,28 @@ reason, so that POST is a plain page load whose response is never cached.
 <div class="alert alert-danger py-2">{{ error }}</div>
 {% endif %}
 
+{% for msg in problems %}
+<div class="alert alert-warning py-2 mb-2"><i class="bi bi-exclamation-triangle-fill me-2"></i>{{ msg }}</div>
+{% endfor %}
+
+{% if new_addresses %}
+<div class="alert alert-danger py-2 mb-2"><i class="bi bi-signpost-split-fill me-2"></i>
+    Refused since the last successful fetch, from address{{ new_addresses|pluralize:"es" }} that never succeeded:
+    {% for ip in new_addresses %}<code>{{ ip }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}.
+    If Traefik's address changed, update <code>TRAEFIK_ALLOWED_CIDRS</code> (or re-pin Traefik's address).
+</div>
+{% endif %}
+
 {% if new_token %}
 <div class="card mb-3 border-warning">
     <div class="card-body">
-        <h5 class="card-title"><i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>New token (…{{ new_row.hint }}): copy it now</h5>
+        <h5 class="card-title"><i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>New token (...{{ new_row.hint }}): copy it now</h5>
         <p class="mb-2">It is shown only on this page and is not stored anywhere in Vecto; only its SHA-256 is kept. If it is lost, generate another.</p>
         <div class="input-group mb-2">
             <input type="text" class="form-control font-monospace" id="tt-new-token" value="{{ new_token }}" readonly autocomplete="off" spellcheck="false">
             <button class="btn btn-outline-secondary" type="button" id="tt-copy"><i class="bi bi-clipboard me-1"></i>Copy</button>
         </div>
-        <p class="mb-1 small">Put it in Traefik's static config, then restart Traefik:</p>
+        <p class="mb-1 small">Put it in Traefik's static config (only used when <code>TRAEFIK_AUTH_MODE=token</code>), then restart Traefik:</p>
         <pre class="small mb-0 p-2" style="background:rgba(0,0,0,0.25);">providers:
   http:
     headers:
@@ -39,37 +51,29 @@ reason, so that POST is a plain page load whose response is never cached.
 <div class="row g-3 mb-3">
     <div class="col-md-6">
         <div class="card h-100"><div class="card-body">
-            <h6 class="card-title">Status</h6>
-            {% if managed %}
-                {% if valid_count %}
-                <p class="mb-1"><i class="bi bi-check-circle-fill text-success me-1"></i>{{ valid_count }} valid token{{ valid_count|pluralize }}, managed in Vecto.</p>
-                {% else %}
-                <p class="mb-1"><i class="bi bi-x-octagon-fill text-danger me-1"></i>No valid token: the endpoint refuses every request.</p>
-                {% endif %}
-            {% elif env_in_use %}
-                <p class="mb-1"><i class="bi bi-exclamation-circle-fill text-warning me-1"></i>Using the bootstrap token from <code>TRAEFIK_API_TOKEN</code>. Generate a token here to replace it.</p>
+            <h6 class="card-title">Mode</h6>
+            {% if is_network %}
+                <p class="mb-1"><i class="bi bi-hdd-network-fill text-success me-1"></i><strong>network</strong>: allowed only from the addresses below; tokens are ignored.</p>
+            {% elif is_token %}
+                <p class="mb-1"><i class="bi bi-key-fill text-success me-1"></i><strong>token</strong>: <code>Authorization: Bearer</code> required ({{ valid_count }} valid token{{ valid_count|pluralize }}).</p>
             {% else %}
-                <p class="mb-1"><i class="bi bi-x-octagon-fill text-danger me-1"></i>No token configured: the endpoint refuses every request.</p>
+                <p class="mb-1"><i class="bi bi-x-octagon-fill text-danger me-1"></i><strong>not configured</strong>: every request is refused. Set <code>TRAEFIK_AUTH_MODE</code> to <code>network</code> or <code>token</code>.</p>
             {% endif %}
-            {% if env_ignored %}
-            <p class="mb-1 small text-warning"><code>TRAEFIK_API_TOKEN</code> is still set in the environment but is ignored now that Vecto manages the token. Remove it.</p>
-            {% endif %}
-            <p class="mb-0 small">Source allowlist:
-                {% if cidrs_configured %}{% if cidrs %}{{ cidrs|join:", " }}{% else %}<span class="text-danger">set but no valid entry; every request refused</span>{% endif %}
-                {% else %}not set (any source; token still required){% endif %}
+            <p class="mb-0 small">Allowed source addresses (<code>REMOTE_ADDR</code> only):
+                {% if cidrs %}{% for c in cidrs %}<code>{{ c }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}
+                {% elif cidrs_configured %}<span class="text-danger">set, but no valid entry</span>
+                {% elif is_token %}not set (any source; token still required)
+                {% else %}<span class="text-danger">none</span>{% endif %}
             </p>
         </div></div>
     </div>
     <div class="col-md-6">
         <div class="card h-100"><div class="card-body">
             <h6 class="card-title">Last successful fetch</h6>
-            {% if last_fetch %}
-            <p class="mb-0">{{ last_fetch.last_used_at|date:"Y-m-d H:i:s" }} ({{ last_fetch.last_used_at|timesince }} ago)
-                from <code>{{ last_fetch.last_used_ip|default:"?" }}</code> via {{ last_fetch.last_used_via }}
-                using token …{{ last_fetch.hint|default:"(env import)" }}</p>
-            <p class="mb-0 small" style="color:var(--vecto-surface-muted);">Traefik polls every 15 s; this is updated at most once a minute.</p>
-            {% elif env_in_use %}
-            <p class="mb-0 small">Not tracked for the bootstrap environment token.</p>
+            {% if status and status.last_success_at %}
+            <p class="mb-0">{{ status.last_success_at|date:"Y-m-d H:i:s" }} ({{ status.last_success_at|timesince }} ago)
+                from <code>{{ status.last_success_ip|default:"?" }}</code> in {{ status.last_success_mode }} mode</p>
+            <p class="mb-0 small" style="color:var(--vecto-surface-muted);">Traefik polls every 15 s; this is updated at most once a minute, and at once if the address changes.</p>
             {% else %}
             <p class="mb-0 small">None recorded.</p>
             {% endif %}
@@ -78,8 +82,28 @@ reason, so that POST is a plain page load whose response is never cached.
 </div>
 
 <div class="card mb-3"><div class="card-body">
-    <h6 class="card-title">Generate a new token</h6>
-    <form method="post" action="{% url 'traefik_token_generate' %}" hx-boost="false" class="d-flex flex-wrap align-items-end gap-2">
+    <h6 class="card-title">Recent refused requests</h6>
+    <p class="small mb-2" style="color:var(--vecto-surface-muted);">A sudden run of refusals from a new address usually means Traefik's address changed.</p>
+    {% if rejections %}
+    <div class="table-responsive"><table class="table table-sm mb-0">
+        <thead><tr><th>Time</th><th>Source IP</th><th>Mode</th><th>Reason</th><th>Token offered</th></tr></thead>
+        <tbody>
+        {% for r in rejections %}
+        <tr><td>{{ r.created_at|date:"Y-m-d H:i:s" }}</td><td><code>{{ r.ip|default:"?" }}</code></td><td>{{ r.mode|default:"unset" }}</td><td>{{ r.get_reason_display }}</td><td>{{ r.via|default:"-" }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}
+    <p class="mb-0 small">None.</p>
+    {% endif %}
+</div></div>
+
+<div class="card mb-3"><div class="card-body">
+    <h6 class="card-title">Tokens (token mode)</h6>
+    {% if not is_token %}
+    <p class="small mb-2 text-warning">Tokens are ignored unless <code>TRAEFIK_AUTH_MODE=token</code>.</p>
+    {% endif %}
+    <form method="post" action="{% url 'traefik_token_generate' %}" hx-boost="false" class="d-flex flex-wrap align-items-end gap-2 mb-2">
         {% csrf_token %}
         <div>
             <label class="form-label small mb-1" for="tt-grace">Existing tokens stay valid for</label>
@@ -89,20 +113,16 @@ reason, so that POST is a plain page load whose response is never cached.
                 {% endfor %}
             </select>
         </div>
-        <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-arrow-repeat me-1"></i>Generate</button>
+        <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-arrow-repeat me-1"></i>Generate token</button>
     </form>
-    <p class="small mt-2 mb-0" style="color:var(--vecto-surface-muted);">During the grace period Traefik can keep using the old token while its config is edited. If Traefik's request is refused it keeps the routes it already has, so a short gap only delays new custom domains.</p>
-</div></div>
-
-<div class="card mb-3"><div class="card-body">
-    <h6 class="card-title">Tokens</h6>
+    <p class="small mb-2" style="color:var(--vecto-surface-muted);">During the grace period Traefik can keep using the old token while its config is edited. If Traefik is refused it keeps the routes it already has, so a short gap only delays new custom domains; do not restart Traefik until it has the new token.</p>
     {% if tokens %}
     <div class="table-responsive"><table class="table table-sm mb-0">
         <thead><tr><th>Token</th><th>Created</th><th>State</th><th>Last used</th><th></th></tr></thead>
         <tbody>
         {% for t in tokens %}
         <tr>
-            <td><code>…{{ t.hint|default:"(env)" }}</code>{% if t.source == "environment" %} <span class="small">imported from env</span>{% endif %}</td>
+            <td><code>...{{ t.hint }}</code></td>
             <td>{{ t.created_at|date:"Y-m-d H:i" }}{% if t.created_by %} by {{ t.created_by.username }}{% endif %}</td>
             <td>
                 {% if t.revoked_at %}revoked {{ t.revoked_at|date:"Y-m-d H:i" }}
@@ -110,7 +130,7 @@ reason, so that POST is a plain page load whose response is never cached.
                 {% elif t.expires_at %}<span class="text-warning">valid until {{ t.expires_at|date:"Y-m-d H:i" }}</span>
                 {% else %}<span class="text-success">valid</span>{% endif %}
             </td>
-            <td>{% if t.last_used_at %}{{ t.last_used_at|date:"Y-m-d H:i" }} ({{ t.last_used_via }}){% else %}never{% endif %}</td>
+            <td>{% if t.last_used_at %}{{ t.last_used_at|date:"Y-m-d H:i" }} from <code>{{ t.last_used_ip }}</code>{% else %}never{% endif %}</td>
             <td class="text-end">
                 {% if t.valid %}
                 <form method="post" action="{% url 'traefik_token_revoke' t.pk %}" class="d-inline"
@@ -125,23 +145,7 @@ reason, so that POST is a plain page load whose response is never cached.
         </tbody>
     </table></div>
     {% else %}
-    <p class="mb-0 small">No token has been generated in Vecto yet.</p>
-    {% endif %}
-</div></div>
-
-<div class="card"><div class="card-body">
-    <h6 class="card-title">Recent rejected requests</h6>
-    {% if rejections %}
-    <div class="table-responsive"><table class="table table-sm mb-0">
-        <thead><tr><th>Time</th><th>Source IP</th><th>Reason</th><th>Sent as</th></tr></thead>
-        <tbody>
-        {% for r in rejections %}
-        <tr><td>{{ r.created_at|date:"Y-m-d H:i:s" }}</td><td><code>{{ r.ip|default:"?" }}</code></td><td>{{ r.get_reason_display }}</td><td>{{ r.via|default:"-" }}</td></tr>
-        {% endfor %}
-        </tbody>
-    </table></div>
-    {% else %}
-    <p class="mb-0 small">None.</p>
+    <p class="mb-0 small">No token has been generated.</p>
     {% endif %}
 </div></div>
 </div>

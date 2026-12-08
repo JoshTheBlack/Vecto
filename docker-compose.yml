@@ -1,16 +1,14 @@
 services:
   traefik:
-    # v3.8: providers.http.headers (used below) is documented from the v3.8 reference.
     image: traefik:v3.8
     command:
       - "--providers.docker=true"
       - "--providers.docker.exposedbydefault=false"
       - "--providers.docker.network=vecto_proxy"
-      # The token goes in a header, never the URL (URLs land in access logs). Generate it
-      # in Vecto (Admin Console -> Traefik Token) and put it in TRAEFIK_PROVIDER_TOKEN.
+      # Network mode (TRAEFIK_AUTH_MODE=network): no secret. Vecto answers only
+      # Traefik's pinned address on the traefik_provider network below.
       # See docs/traefik-provider-auth.md.
-      - "--providers.http.endpoint=http://web:8000/api/traefik-config/"
-      - "--providers.http.headers.Authorization=Bearer ${TRAEFIK_PROVIDER_TOKEN}"
+      - "--providers.http.endpoint=http://vecto-web:8000/api/traefik-config/"
       - "--providers.http.pollInterval=15s"
       - "--entrypoints.web.address=:80"
       - "--entrypoints.websecure.address=:443"
@@ -26,8 +24,12 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - letsencrypt:/letsencrypt
     networks:
-      - proxy
-      - internal
+      proxy:
+      internal:
+      traefik_provider:
+        # Pinned, and outside the network's ip_range, so Docker never hands this
+        # address to another container. Must match TRAEFIK_ALLOWED_CIDRS (/32).
+        ipv4_address: 172.30.250.2
     restart: unless-stopped
 
   db:
@@ -105,8 +107,11 @@ services:
       - "traefik.http.routers.vecto.tls.certresolver=letsencrypt"
       - "traefik.http.services.vecto.loadbalancer.server.port=8000"
     networks:
-      - proxy
-      - internal
+      proxy:
+      internal:
+      traefik_provider:
+        aliases:
+          - vecto-web
     restart: unless-stopped
 
   celery:
@@ -267,6 +272,18 @@ networks:
   proxy:
     name: vecto_proxy
   internal:
+  # Traefik -> Vecto provider fetches only. Exactly two members: traefik (pinned
+  # at 172.30.250.2) and web (alias vecto-web). Never add another container: in
+  # network mode, an address on this network is the credential.
+  traefik_provider:
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.30.250.0/28
+          # Dynamic addresses come only from .8-.15, never Traefik's .2.
+          ip_range: 172.30.250.8/29
+          gateway: 172.30.250.1
 
 volumes:
   postgres_data:

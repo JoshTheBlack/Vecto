@@ -42,5 +42,9 @@ COPY . /app/
 # Expose port 8000 for Hypercorn
 EXPOSE 8000
 
-# Start Hypercorn using your ASGI config
+# Start Hypercorn using your ASGI config.
+# SECURITY: no proxy-header options here (no --forwarded-allow-ips, proxy-headers or
+# similar). REMOTE_ADDR must be the real TCP peer: Traefik provider auth in network
+# mode trusts it (see config/asgi.py and docs/traefik-provider-auth.md). The same
+# applies to the `command:` overrides in docker-compose.yml.
 CMD ["hypercorn", "config.asgi:application", "--bind", "0.0.0.0:8000"]

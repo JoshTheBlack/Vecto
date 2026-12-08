@@ -51,13 +51,15 @@ WHISPER_KEEP_SOURCE_AUDIO = os.getenv("WHISPER_KEEP_SOURCE_AUDIO", "False") == "
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Traefik Integration
-# The provider token is managed in Vecto (Admin Console → Traefik token; stored as a
-# SHA-256). TRAEFIK_API_TOKEN is only a bootstrap token, honoured until the first
-# token is generated there. No default: with nothing set the endpoint refuses
-# every request. See docs/traefik-provider-auth.md.
-TRAEFIK_API_TOKEN = os.environ.get('TRAEFIK_API_TOKEN', '').strip()
-# Optional comma-separated CIDRs the provider endpoint answers, checked against
-# REMOTE_ADDR only (never X-Forwarded-For). Empty: any source (token still required).
+# How /api/traefik-config/ (Traefik's HTTP provider) is authorised. Exactly one of:
+#   network: only REMOTE_ADDR in TRAEFIK_ALLOWED_CIDRS; no secret anywhere (recommended)
+#   token:   Authorization: Bearer <token generated on the Admin Console page>;
+#            TRAEFIK_ALLOWED_CIDRS, if set, is an extra check
+# No default: unset or anything else refuses every request. The old
+# TRAEFIK_API_TOKEN is no longer read (a startup warning says so if it is set).
+# See docs/traefik-provider-auth.md.
+TRAEFIK_AUTH_MODE = os.environ.get('TRAEFIK_AUTH_MODE', '').strip().lower()
+# Comma-separated CIDRs matched against REMOTE_ADDR only (never X-Forwarded-For).
 TRAEFIK_ALLOWED_CIDRS = [c.strip() for c in os.environ.get('TRAEFIK_ALLOWED_CIDRS', '').split(',') if c.strip()]
 # Service every custom-domain router points at (e.g. vecto-service@docker).
 TRAEFIK_SERVICE = os.environ.get('TRAEFIK_SERVICE', '').strip() or 'vecto-service@file'

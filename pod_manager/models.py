@@ -232,34 +232,71 @@ mix_storage = OverwriteStorage()
 
 import hashlib
 
+class UndecryptableValue(str):
+    """What an EncryptedCharField reads back when no configured key decrypts it.
+
+    It is an EMPTY string, so callers (``if network.patreon_creator_access_token:``)
+    treat it as unset and the app keeps working (e.g. "reconnect Patreon"). But it
+    carries the stored ciphertext, and EncryptedCharField.get_prep_value writes that
+    back unchanged: saving the row never destroys a value that the right key (say,
+    a forgotten CRYPTOGRAPHY_KEY_PREVIOUS) could still recover. Assigning a real
+    value or None replaces it as usual."""
+
+    def __new__(cls, ciphertext=''):
+        obj = super().__new__(cls, '')
+        obj.ciphertext = ciphertext
+        return obj
+
+    def __repr__(self):
+        return '<UndecryptableValue>'
+
+
+_undecryptable_logged = {}
+
+
 class EncryptedCharField(models.CharField):
-    """A custom field that encrypts data at rest using settings.CRYPTOGRAPHY_KEY."""
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        
-        # Hash the environment variable to guarantee exactly 32 bytes, 
-        # then encode it to the URL-safe base64 format Fernet requires.
-        raw_key = settings.CRYPTOGRAPHY_KEY.encode()
-        hashed_key = hashlib.sha256(raw_key).digest()
-        fernet_key = base64.urlsafe_b64encode(hashed_key)
-        
-        self.fernet = Fernet(fernet_key)
+    """A CharField encrypted at rest with Fernet (pod_manager/crypto.py).
+
+    Writes use settings.CRYPTOGRAPHY_KEY only. Reads try the current key, then each
+    of settings.CRYPTOGRAPHY_KEY_PREVIOUS (MultiFernet). ``rotate_encryption_keys``
+    re-encrypts stored values with the current key. See docs/key-rotation.md.
+
+    A value no key decrypts is logged loudly (model, field; never the value) and read
+    as an empty UndecryptableValue, not an exception: the encrypted fields live on
+    Network, which the middleware loads on every request, so raising would turn one
+    lost key into a site-wide outage. With previous keys available, this only
+    happens when a key is truly lost; the stored ciphertext is still preserved.
+    """
 
     def get_prep_value(self, value):
-        if value is None or value == "": 
+        if isinstance(value, UndecryptableValue):
+            return value.ciphertext or None
+        if value is None or value == "":
             return None
-        return self.fernet.encrypt(value.encode()).decode()
+        from .crypto import fernets
+        return fernets()[0].encrypt(value.encode()).decode()
 
     def from_db_value(self, value, expression, connection):
-        if value is None or value == "": 
+        if value is None or value == "":
             return None
+        from .crypto import InvalidToken, multi_fernet
         try:
-            return self.fernet.decrypt(value.encode()).decode()
+            return multi_fernet().decrypt(value.encode()).decode()
         except InvalidToken:
-            # If the decryption key changes, old data will fail signature verification.
-            # Catching this prevents the entire app from crashing, effectively "clearing"
-            # the corrupted token so the user can re-authenticate.
-            return None
+            self._log_undecryptable()
+            return UndecryptableValue(value)
+
+    def _log_undecryptable(self):
+        import time
+        label = f"{self.model.__name__}.{self.name}" if hasattr(self, 'model') else self.name
+        now = time.monotonic()
+        if now - _undecryptable_logged.get(label, -3600) >= 3600:
+            _undecryptable_logged[label] = now
+            logging.getLogger(__name__).error(
+                "EncryptedCharField %s: a stored value cannot be decrypted with CRYPTOGRAPHY_KEY or any "
+                "CRYPTOGRAPHY_KEY_PREVIOUS key. It reads as empty and is kept unchanged in the database. "
+                "Run `manage.py rotate_encryption_keys` for counts, and restore the missing key "
+                "(docs/key-rotation.md).", label)
 
 
 def network_logo_path(instance, filename):

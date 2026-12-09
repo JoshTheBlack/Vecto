@@ -10,6 +10,9 @@
 accepted only while that database is EMPTY: that is a freshly provisioned server, and is how you
 recover onto one. A database that already has tables is refused: restoring over production is an
 outage you should choose deliberately. See docs/database-backups.md for the full recovery steps.
+
+Decryption tries DB_BACKUP_KEY first, then each DB_BACKUP_KEY_PREVIOUS (docs/key-rotation.md);
+the output says which key opened the backup (by setting name, never its value).
 """
 
 import tempfile
@@ -43,6 +46,7 @@ class Command(BaseCommand):
         if not (options["out"] or options["into"]):
             raise CommandError("Say what to do with it: --out=<file> and/or --into=<new database>.")
 
+        used = {}
         try:
             object_key = options["key"]
             if options["latest"]:
@@ -61,14 +65,16 @@ class Command(BaseCommand):
 
             if options["out"]:
                 dest = Path(options["out"])
-                db_backup.download_backup(object_key, dest)
-                self.stdout.write(self.style.SUCCESS(f"Decrypted and verified: {dest} ({dest.stat().st_size / 1_048_576:.1f} MiB)."))
+                db_backup.download_backup(object_key, dest, report=used)
+                self.stdout.write(self.style.SUCCESS(
+                    f"Decrypted with {used.get('key', 'DB_BACKUP_KEY')} and verified: {dest} "
+                    f"({dest.stat().st_size / 1_048_576:.1f} MiB)."))
                 dump = dest
                 tmp = None
             else:
                 tmp = tempfile.TemporaryDirectory(prefix="vecto-restore-")
-                dump = db_backup.download_backup(object_key, Path(tmp.name) / "vecto.dump")
-                self.stdout.write("Decrypted and verified.")
+                dump = db_backup.download_backup(object_key, Path(tmp.name) / "vecto.dump", report=used)
+                self.stdout.write(f"Decrypted with {used.get('key', 'DB_BACKUP_KEY')} and verified.")
 
             if options["into"] and options["apply"]:
                 self.stdout.write(f"Restoring into new database '{options['into']}'...")
@@ -84,4 +90,5 @@ class Command(BaseCommand):
             raise CommandError(str(exc))
 
         emit_summary(self.stdout, {"applied": bool(options["apply"]), "key": object_key,
-                                   "into": options["into"] or "", "out": options["out"] or ""})
+                                   "into": options["into"] or "", "out": options["out"] or "",
+                                   "decrypted_with": used.get("key", "")})

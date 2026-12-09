@@ -18501,3 +18501,303 @@ class TraefikProviderAuthTests(TestCase):
         resp = self.client.post(reverse("traefik_token_generate"), {"grace_minutes": "999999"})
         self.assertContains(resp, "Pick a grace period.")
         self.assertFalse(TraefikProviderToken.objects.exists())
+
+
+# ── Encryption-key rotation (docs/key-rotation.md) ─────────────────────────────
+import base64 as _b64  # noqa: E402
+import hashlib as _hl  # noqa: E402
+import io as _io  # noqa: E402
+from io import StringIO as _StringIO  # noqa: E402
+
+from cryptography.fernet import Fernet as _Fernet, InvalidToken as _InvalidToken  # noqa: E402
+from django.core.management import call_command as _call_command  # noqa: E402
+from django.db import connection as _connection  # noqa: E402
+
+# Obvious fakes only.
+_OLD_KEY = "fake-old-crypto-key"
+_NEW_KEY = "fake-new-crypto-key"
+_LOST_KEY = "fake-lost-crypto-key"
+_ACCESS = "fake-patreon-access-token"
+_REFRESH = "fake-patreon-refresh-token"
+
+
+def _legacy_fernet(raw):
+    """Exactly what EncryptedCharField did before key rotation existed."""
+    return _Fernet(_b64.urlsafe_b64encode(_hl.sha256(raw.encode()).digest()))
+
+
+class EncryptedFieldKeyRotationTests(TestCase):
+    """EncryptedCharField with CRYPTOGRAPHY_KEY + CRYPTOGRAPHY_KEY_PREVIOUS, and the
+    rotate_encryption_keys command."""
+
+    def setUp(self):
+        from pod_manager import models as pm_models
+        pm_models._undecryptable_logged.clear()
+
+    def _make(self, slug, key, access=_ACCESS, refresh=_REFRESH):
+        with self.settings(CRYPTOGRAPHY_KEY=key, CRYPTOGRAPHY_KEY_PREVIOUS=[]):
+            return Network.objects.create(name=slug, slug=slug, patreon_creator_access_token=access,
+                                          patreon_creator_refresh_token=refresh)
+
+    def _raw(self, network, column="patreon_creator_access_token"):
+        with _connection.cursor() as cur:
+            cur.execute(f"SELECT {column} FROM pod_manager_network WHERE id = %s", [network.pk])
+            return cur.fetchone()[0]
+
+    def _decrypts_with(self, stored, raw_key):
+        try:
+            _legacy_fernet(raw_key).decrypt(stored.encode())
+            return True
+        except _InvalidToken:
+            return False
+
+    def _rotate(self, apply=True):
+        out, err = _StringIO(), _StringIO()
+        _call_command("rotate_encryption_keys", apply=apply, stdout=out, stderr=err)
+        return out.getvalue(), err.getvalue()
+
+    # ── the field ──────────────────────────────────────────────────────────
+    def test_current_key_only(self):
+        net = self._make("cur", _NEW_KEY)
+        stored = self._raw(net)
+        self.assertNotIn(_ACCESS, stored)
+        self.assertTrue(self._decrypts_with(stored, _NEW_KEY))
+        with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[]):
+            self.assertEqual(Network.objects.get(pk=net.pk).patreon_creator_access_token, _ACCESS)
+
+    def test_values_written_before_rotation_existed_still_read(self):
+        net = self._make("legacy", _NEW_KEY)
+        legacy = _legacy_fernet(_OLD_KEY).encrypt(b"fake-legacy-token").decode()
+        with _connection.cursor() as cur:
+            cur.execute("UPDATE pod_manager_network SET patreon_creator_access_token = %s WHERE id = %s",
+                        [legacy, net.pk])
+        with self.settings(CRYPTOGRAPHY_KEY=_OLD_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[]):
+            self.assertEqual(Network.objects.get(pk=net.pk).patreon_creator_access_token, "fake-legacy-token")
+
+    def test_current_plus_previous_reads_old_and_writes_new(self):
+        net = self._make("prev", _OLD_KEY)
+        for previous in ([_OLD_KEY], _OLD_KEY):   # a list, or a single string
+            with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=previous):
+                self.assertEqual(Network.objects.get(pk=net.pk).patreon_creator_access_token, _ACCESS)
+        with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[_OLD_KEY]):
+            fresh = Network.objects.get(pk=net.pk)
+            fresh.patreon_creator_access_token = "fake-new-access"
+            fresh.save()
+        stored = self._raw(net)
+        self.assertTrue(self._decrypts_with(stored, _NEW_KEY))
+        self.assertFalse(self._decrypts_with(stored, _OLD_KEY))
+
+    def test_undecryptable_reads_empty_logs_without_value_and_survives_save(self):
+        net = self._make("lost", _OLD_KEY)
+        original = self._raw(net)
+        with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[]):
+            with self.assertLogs("pod_manager.models", "ERROR") as logs:
+                loaded = Network.objects.get(pk=net.pk)
+            self.assertFalse(loaded.patreon_creator_access_token)        # callers see "unset"
+            self.assertEqual(loaded.patreon_creator_access_token, "")
+            joined = "\n".join(logs.output)
+            self.assertIn("Network.patreon_creator_access_token", joined)
+            self.assertNotIn(_ACCESS, joined)
+            self.assertNotIn(original, joined)
+            loaded.name = "renamed"
+            loaded.save()                                                 # must not wipe the ciphertext
+        self.assertEqual(self._raw(net), original)
+        with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[_OLD_KEY]):
+            self.assertEqual(Network.objects.get(pk=net.pk).patreon_creator_access_token, _ACCESS)
+        with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[]):
+            again = Network.objects.get(pk=net.pk)
+            again.patreon_creator_access_token = None                    # an explicit clear still clears
+            again.save()
+        self.assertIsNone(self._raw(net))
+
+    def test_django_admin_never_shows_the_encrypted_fields(self):
+        from django.contrib import admin as dj_admin
+        from django.test import RequestFactory as _RF
+        model_admin = dj_admin.site._registry[Network]
+        request = _RF().get("/")
+        request.user = User.objects.create_superuser("kr-admin", "kr@example.com", "x")
+        fields = model_admin.get_form(request).base_fields
+        self.assertNotIn("patreon_creator_access_token", fields)
+        self.assertNotIn("patreon_creator_refresh_token", fields)
+
+    # ── the command ────────────────────────────────────────────────────────
+    def test_command_is_registered_in_the_admin_console(self):
+        from pod_manager.admin_console.registry import REGISTRY
+        self.assertIn("rotate_encryption_keys", REGISTRY)
+
+    def test_preview_counts_and_changes_nothing(self):
+        a, b = self._make("a", _OLD_KEY), self._make("b", _NEW_KEY)
+        before = (self._raw(a), self._raw(b))
+        with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[_OLD_KEY]):
+            out, _ = self._rotate(apply=False)
+        self.assertEqual((self._raw(a), self._raw(b)), before)
+        self.assertIn("Would re-encrypt 2 value(s)", out)
+        self.assertIn("Still needing a previous key: 2.", out)
+
+    def test_apply_rotates_everything_and_is_idempotent(self):
+        a, b = self._make("a", _OLD_KEY), self._make("b", _NEW_KEY)
+        b_before = self._raw(b)
+        with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[_OLD_KEY]):
+            out, err = self._rotate()
+            self.assertIn("Re-encrypted 2 value(s)", out)
+            self.assertIn("Still needing a previous key: 0.", out)
+            self.assertIn("can be removed", out)
+            self.assertEqual(err, "")
+            out2, _ = self._rotate()
+            self.assertIn("Re-encrypted 0 value(s)", out2)
+        self.assertEqual(self._raw(b), b_before)                          # already current: untouched
+        for column in ("patreon_creator_access_token", "patreon_creator_refresh_token"):
+            self.assertTrue(self._decrypts_with(self._raw(a, column), _NEW_KEY))
+            self.assertFalse(self._decrypts_with(self._raw(a, column), _OLD_KEY))
+        with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[]):
+            got = Network.objects.get(pk=a.pk)
+            self.assertEqual((got.patreon_creator_access_token, got.patreon_creator_refresh_token),
+                             (_ACCESS, _REFRESH))
+        self.assertNotIn(_ACCESS, out + out2)
+
+    def test_interrupted_then_resumed(self):
+        nets = [self._make(f"n{i}", _OLD_KEY) for i in range(2)]   # four values
+        from pod_manager.management.commands import rotate_encryption_keys as cmd
+        real = cmd._rotate_value
+        calls = {"n": 0}
+
+        def flaky(multi, stored):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("simulated interruption")
+            return real(multi, stored)
+
+        with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[_OLD_KEY]):
+            with mock.patch.object(cmd, "_rotate_value", side_effect=flaky):
+                with self.assertRaises(RuntimeError):
+                    self._rotate()
+            raws = [self._raw(n, c) for n in nets
+                    for c in ("patreon_creator_access_token", "patreon_creator_refresh_token")]
+            self.assertEqual(sum(self._decrypts_with(r, _NEW_KEY) for r in raws), 1)
+            self.assertEqual(sum(self._decrypts_with(r, _OLD_KEY) for r in raws), 3)
+            for n in nets:                                                # everything still readable
+                self.assertEqual(Network.objects.get(pk=n.pk).patreon_creator_access_token, _ACCESS)
+            out, _ = self._rotate()
+            self.assertIn("Re-encrypted 3 value(s)", out)
+            self.assertIn("Still needing a previous key: 0.", out)
+
+    def test_undecryptable_value_is_skipped_and_reported(self):
+        good, lost = self._make("good", _OLD_KEY), self._make("lostkey", _LOST_KEY)
+        lost_before = (self._raw(lost), self._raw(lost, "patreon_creator_refresh_token"))
+        with self.settings(CRYPTOGRAPHY_KEY=_NEW_KEY, CRYPTOGRAPHY_KEY_PREVIOUS=[_OLD_KEY]):
+            with self.assertLogs("pod_manager.management.commands.rotate_encryption_keys", "ERROR"):
+                out, err = self._rotate()
+        self.assertEqual((self._raw(lost), self._raw(lost, "patreon_creator_refresh_token")), lost_before)
+        self.assertTrue(self._decrypts_with(self._raw(good), _NEW_KEY))
+        self.assertIn(f"pod_manager.Network.patreon_creator_access_token pk={lost.pk}", err)
+        self.assertIn("2 value(s) cannot be decrypted", err)
+        self.assertNotIn("can be removed", out)
+        for secret in (_ACCESS, _REFRESH, lost_before[0]):
+            self.assertNotIn(secret, out + err)
+
+
+class DbBackupKeyRotationTests(SimpleTestCase):
+    """DB_BACKUP_KEY rotation: old backups restore via DB_BACKUP_KEY_PREVIOUS, new ones use the new key."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from pod_manager.services import db_backup
+        self.db = db_backup
+        self.old_raw, self.new_raw = db_backup.generate_key(), db_backup.generate_key()
+        self.cfg = SimpleNamespace(
+            DATABASES={'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'vecto',
+                                   'USER': 'u', 'PASSWORD': 'p'}},
+            DB_BACKUP_BUCKET='private-backups', DB_BACKUP_KEY=self.new_raw, DB_BACKUP_KEY_PREVIOUS=[],
+            DB_BACKUP_PREFIX='db-backups/', DB_BACKUP_KEEP_DAILY=2, DB_BACKUP_KEEP_WEEKLY=0,
+            DB_BACKUP_KEEP_MONTHLY=0)
+        for target, value in ((db_backup, 'settings'),):
+            p = mock.patch.object(target, value, self.cfg)
+            p.start()
+            self.addCleanup(p.stop)
+        self.client = mock.Mock()
+        self.client.list_objects_v2.return_value = {'Contents': [], 'IsTruncated': False}
+        p = mock.patch.object(db_backup, '_client', return_value=self.client)
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(db_backup, 'verify_dump', return_value=1)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _backup_blob(self, raw_key, data=b'PGDMP-fake-dump' * 5000):
+        out = _io.BytesIO()
+        self.db.encrypt_stream(_io.BytesIO(data), out, self.db.load_key(raw_key), chunk_size=4096)
+        return data, out.getvalue()
+
+    def _serve(self, blob):
+        self.client.download_file.side_effect = lambda bucket, key, path: Path(path).write_bytes(blob)
+
+    def test_old_backup_restores_after_rotation(self):
+        data, blob = self._backup_blob(self.old_raw)
+        self._serve(blob)
+        self.cfg.DB_BACKUP_KEY_PREVIOUS = [self.old_raw]
+        report = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = self.db.download_backup('db-backups/vecto-old.dump.enc', Path(tmp) / 'out.dump', report=report)
+            self.assertEqual(dest.read_bytes(), data)
+        self.assertEqual(report['key'], 'DB_BACKUP_KEY_PREVIOUS #1')
+
+    def test_old_backup_without_previous_key_fails_clearly_without_key_values(self):
+        _, blob = self._backup_blob(self.old_raw)
+        self._serve(blob)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(self.db.BackupError) as ctx:
+                self.db.download_backup('db-backups/vecto-old.dump.enc', Path(tmp) / 'out.dump')
+        msg = str(ctx.exception)
+        self.assertIn('every configured key (DB_BACKUP_KEY)', msg)
+        self.assertNotIn(self.old_raw, msg)
+        self.assertNotIn(self.new_raw, msg)
+
+    def test_current_key_backup_still_restores_with_latest(self):
+        data, blob = self._backup_blob(self.new_raw)
+        self._serve(blob)
+        self.cfg.DB_BACKUP_KEY_PREVIOUS = [self.old_raw]
+        self.client.list_objects_v2.return_value = {
+            'Contents': [{'Key': 'db-backups/vecto-2026-12-08-020000.dump.enc', 'Size': len(blob),
+                          'LastModified': timezone.now()}], 'IsTruncated': False}
+        out = _StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / 'latest.dump'
+            _call_command('restore_database_backup', latest=True, out=str(dest), stdout=out)
+            self.assertEqual(dest.read_bytes(), data)
+        self.assertIn('Decrypted with DB_BACKUP_KEY and verified', out.getvalue())
+        self.assertIn('"decrypted_with": "DB_BACKUP_KEY"', out.getvalue())
+
+    def test_new_backup_uses_the_new_key(self):
+        self.cfg.DB_BACKUP_KEY_PREVIOUS = [self.old_raw]
+        uploaded = {}
+        self.client.upload_file.side_effect = lambda path, bucket, key: uploaded.update(blob=Path(path).read_bytes())
+
+        def fake_dump(dest):
+            Path(dest).write_bytes(b'PGDMP-fake-dump')
+            return Path(dest)
+        with mock.patch.object(self.db, 'run_pg_dump', side_effect=fake_dump):
+            self.db.run_backup()
+        out = _io.BytesIO()
+        self.db.decrypt_stream(_io.BytesIO(uploaded['blob']), out, self.db.load_key(self.new_raw))
+        self.assertEqual(out.getvalue(), b'PGDMP-fake-dump')
+        with self.assertRaises(self.db.WrongKeyError):
+            self.db.decrypt_stream(_io.BytesIO(uploaded['blob']), _io.BytesIO(), self.db.load_key(self.old_raw))
+
+    def test_damage_after_the_first_chunk_is_not_retried_as_a_wrong_key(self):
+        _, blob = self._backup_blob(self.new_raw)
+        damaged = bytearray(blob)
+        damaged[-5] ^= 0xFF                                     # last chunk, not the first
+        self._serve(bytes(damaged))
+        self.cfg.DB_BACKUP_KEY_PREVIOUS = [self.old_raw]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(self.db.BackupError) as ctx:
+                self.db.download_backup('k', Path(tmp) / 'out.dump')
+        self.assertIn('part-way', str(ctx.exception))
+        self.assertNotIsInstance(ctx.exception, self.db.WrongKeyError)
+
+    def test_invalid_previous_key_is_named_not_printed(self):
+        self.cfg.DB_BACKUP_KEY_PREVIOUS = ['fake-not-base64!!']
+        with self.assertRaises(self.db.BackupError) as ctx:
+            self.db.load_restore_keys()
+        self.assertIn('DB_BACKUP_KEY_PREVIOUS #1', str(ctx.exception))
+        self.assertNotIn('fake-not-base64', str(ctx.exception))

@@ -143,6 +143,10 @@ CLOUDFLARE_PURGE_TOKEN   = os.getenv("CLOUDFLARE_PURGE_TOKEN", "")
 # backup without its key cannot be opened.
 DB_BACKUP_BUCKET         = os.getenv("DB_BACKUP_BUCKET", "")
 DB_BACKUP_KEY            = os.getenv("DB_BACKUP_KEY", "")
+# Older backup keys, comma-separated, newest first: restore tries DB_BACKUP_KEY, then each
+# of these (the file format has no key ID). New backups always use DB_BACKUP_KEY.
+# Keep a key here as long as any backup made with it is retained (docs/key-rotation.md).
+DB_BACKUP_KEY_PREVIOUS   = [k.strip() for k in os.getenv("DB_BACKUP_KEY_PREVIOUS", "").split(",") if k.strip()]
 DB_BACKUP_PREFIX         = os.getenv("DB_BACKUP_PREFIX", "db-backups/")
 # Retention (grandfather-father-son): keep the newest backup of each of the last N days /
 # ISO weeks / months that have one, delete the rest. The newest backup is always kept.
@@ -206,6 +210,11 @@ INSTALLED_APPS = [
 ]
 
 CRYPTOGRAPHY_KEY = os.environ.get('DJANGO_CRYPTOGRAPHY_KEY', 'generate-a-secure-random-string-here')
+# Older field-encryption keys, comma-separated, newest first (keys must not contain
+# commas). Decrypt only; EncryptedCharField writes with CRYPTOGRAPHY_KEY. After
+# `manage.py rotate_encryption_keys --apply` reports nothing left on a previous key, drop
+# them. See pod_manager/crypto.py and docs/key-rotation.md.
+CRYPTOGRAPHY_KEY_PREVIOUS = [k.strip() for k in os.environ.get('DJANGO_CRYPTOGRAPHY_KEY_PREVIOUS', '').split(',') if k.strip()]
 
 ANYMAIL = {
     "MAILGUN_API_KEY": os.environ.get('MAILGUN_API_KEY'),

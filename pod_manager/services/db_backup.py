@@ -14,6 +14,12 @@ size as uint32), then chunks of [uint32 length][AES-GCM ciphertext+tag]. The non
 prefix + an 8-byte chunk counter, and the header plus a "final chunk" flag are authenticated
 data, so reordering, truncating or editing any part makes decryption fail rather than
 yielding a damaged dump. Chunked so a multi-gigabyte dump never has to fit in memory.
+
+Key rotation: new backups always use DB_BACKUP_KEY. The format has no key ID (and is not
+changed), so a restore tries DB_BACKUP_KEY and then each DB_BACKUP_KEY_PREVIOUS in turn.
+A wrong key fails on the very first chunk, so the right key is found before anything
+substantial is written; a failure after the first chunk means damage, not a wrong key,
+and is reported as such without trying further keys. See docs/key-rotation.md.
 """
 
 import base64
@@ -43,6 +49,10 @@ class BackupError(RuntimeError):
     """A backup/restore step failed in a way the operator needs to hear about."""
 
 
+class WrongKeyError(BackupError):
+    """The first chunk did not authenticate: this key did not make this backup."""
+
+
 # --------------------------------------------------------------------------- key + crypto
 
 def generate_key() -> str:
@@ -50,17 +60,30 @@ def generate_key() -> str:
     return base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
 
 
-def load_key(value=None) -> bytes:
+def load_key(value=None, name="DB_BACKUP_KEY") -> bytes:
     raw = settings.DB_BACKUP_KEY if value is None else value
     if not raw:
-        raise BackupError("DB_BACKUP_KEY is not set.")
+        raise BackupError(f"{name} is not set.")
     try:
         key = base64.urlsafe_b64decode(raw.strip().encode("ascii"))
     except (binascii.Error, ValueError, UnicodeEncodeError):
-        raise BackupError("DB_BACKUP_KEY is not valid URL-safe base64.")
+        raise BackupError(f"{name} is not valid URL-safe base64.")
     if len(key) != 32:
-        raise BackupError("DB_BACKUP_KEY must decode to exactly 32 bytes (generate one with --generate-key).")
+        raise BackupError(f"{name} must decode to exactly 32 bytes (generate one with --generate-key).")
     return key
+
+
+def load_restore_keys() -> list:
+    """``[(label, key)]`` to try when restoring: DB_BACKUP_KEY, then each of
+    DB_BACKUP_KEY_PREVIOUS in order. Labels name the setting, never the value."""
+    keys = [("DB_BACKUP_KEY", load_key())]
+    previous = getattr(settings, "DB_BACKUP_KEY_PREVIOUS", None) or []
+    if isinstance(previous, str):
+        previous = [previous]
+    for i, raw in enumerate(previous, 1):
+        label = f"DB_BACKUP_KEY_PREVIOUS #{i}"
+        keys.append((label, load_key(raw, name=label)))
+    return keys
 
 
 def _nonce(prefix: bytes, counter: int) -> bytes:
@@ -125,12 +148,30 @@ def decrypt_stream(src, dst, key: bytes) -> int:
         try:
             pt = aes.decrypt(_nonce(prefix, counter), ct, header + (b"\x01" if final else b"\x00"))
         except InvalidTag:
-            raise BackupError("Decryption failed: wrong DB_BACKUP_KEY, or the file is corrupt or truncated.")
+            if counter == 0:
+                raise WrongKeyError("Decryption failed: wrong DB_BACKUP_KEY, or the file is corrupt or truncated.")
+            raise BackupError("Decryption failed part-way: the file is corrupt or truncated.")
         dst.write(pt)
         total += len(pt)
         counter += 1
         length = next_length
     return total
+
+
+def decrypt_file(src_path, dst_path, keys) -> str:
+    """Decrypt ``src_path`` into ``dst_path`` with the first of ``keys`` (``[(label, key)]``)
+    that made it. Returns that key's label. Raises BackupError if none did, or if the file
+    is damaged (a failure after the first chunk is never retried with another key)."""
+    for label, key in keys:
+        try:
+            with open(src_path, "rb") as src, open(dst_path, "wb") as dst:
+                decrypt_stream(src, dst, key)
+            return label
+        except WrongKeyError:
+            continue
+    tried = ", ".join(label for label, _ in keys)
+    raise BackupError(f"Decryption failed with every configured key ({tried}): the backup was made with "
+                      "another key, or the file is corrupt or truncated.")
 
 
 # --------------------------------------------------------------------------- pg_dump / pg_restore
@@ -309,16 +350,21 @@ def run_backup() -> dict:
     return {"key": object_key, "bytes": enc_size, "dump_bytes": plain_size, "tables": tables, "pruned": pruned}
 
 
-def download_backup(object_key: str, dest) -> Path:
+def download_backup(object_key: str, dest, report=None) -> Path:
     """Fetch ``object_key`` and decrypt it to a plain pg_dump file at ``dest``, verified
-    readable before returning. A wrong key fails here, before anything is restored."""
-    key = load_key()
+    readable before returning. A wrong key fails here, before anything is restored. The
+    current key is tried first, then DB_BACKUP_KEY_PREVIOUS; ``report`` (a dict), if
+    given, receives ``key`` = the label of the key that worked."""
+    keys = load_restore_keys()
     with tempfile.TemporaryDirectory(prefix="vecto-restore-") as tmp:
         enc = Path(tmp) / "download.enc"
         _client().download_file(settings.DB_BACKUP_BUCKET, object_key, str(enc))
         dest = Path(dest)
-        with open(enc, "rb") as src, open(dest, "wb") as dst:
-            decrypt_stream(src, dst, key)
+        label = decrypt_file(enc, dest, keys)
+    if label != "DB_BACKUP_KEY":
+        logger.info("Backup %s decrypted with %s.", object_key, label)
+    if report is not None:
+        report["key"] = label
     verify_dump(dest)
     return dest
 

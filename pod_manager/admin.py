@@ -83,6 +83,10 @@ class NetworkAdmin(admin.ModelAdmin):
     search_fields = ('name', 'slug', 'custom_domain')
     list_filter = ('patreon_sync_enabled',)
     filter_horizontal = ('owners',)
+    # Encrypted Patreon creator tokens: set by the OAuth flow, never shown or edited
+    # here. A form round-trip would display them in plain text and, for a value no
+    # configured key can decrypt, save it back as empty (docs/key-rotation.md).
+    exclude = ('patreon_creator_access_token', 'patreon_creator_refresh_token')
 
 @admin.register(NetworkMembership)
 class NetworkMembershipAdmin(admin.ModelAdmin):

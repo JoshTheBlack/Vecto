@@ -111,6 +111,12 @@ for routine use: taking a backup now, listing backups, or a test restore into a 
 
 Tested end to end by `scripts/test_db_backup_e2e.sh` (the "disaster recovery" section).
 
+## Rotating the key
+
+Set a new `DB_BACKUP_KEY` and move the old one into `DB_BACKUP_KEY_PREVIOUS`. New backups
+use the new key; restores try the current key and then each previous one, and say which
+key worked. Steps and order: [key-rotation.md](key-rotation.md).
+
 ## Lost the key?
 
 The encrypted backups cannot be recovered. Generate a new key, set it, and take a fresh

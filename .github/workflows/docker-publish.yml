@@ -32,8 +32,13 @@ jobs:
             type=raw,value=latest
             type=sha,format=short
 
+      # BuildKit (and the images below) come from AWS Public ECR mirrors of the Docker
+      # Hub images (same digests): Docker Hub rate-limits and refuses anonymous pulls
+      # from GitHub's shared runner IPs (429 / "incorrect username or password").
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=public.ecr.aws/vend/moby/buildkit:buildx-stable-1
 
       # Build once into the runner's Docker and check the image before anything is
       # pushed. Requirements float, so a new upstream release can break the image
@@ -51,7 +56,7 @@ jobs:
       - name: Start a Celery worker inside the image
         run: |
           docker network create ci
-          docker run -d --name redis --network ci redis:7-alpine
+          docker run -d --name redis --network ci public.ecr.aws/docker/library/redis:7-alpine
           docker run -d --name worker --network ci \
             -e DEBUG=False -e DJANGO_SECRET_KEY=ci -e REDIS_URL=redis://redis:6379/0 \
             vecto:ci celery -A config worker --loglevel=info --concurrency=1

@@ -1,4 +1,6 @@
-FROM python:3.12-slim
+# Docker's official python image, pulled from its AWS Public ECR mirror (same digests as
+# Docker Hub): CI runners share IPs and Docker Hub refuses their anonymous pulls.
+FROM public.ecr.aws/docker/library/python:3.12-slim
 
 # Prevent Python from writing .pyc files and keep stdout unbuffered for Docker logs
 ENV PYTHONDONTWRITEBYTECODE=1

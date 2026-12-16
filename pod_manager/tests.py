@@ -7718,6 +7718,76 @@ class PremiumEpisodeLinksCommandTests(TestCase):
         self.assertEqual('\n'.join(chunks).split('\n'), lines)
 
 
+class S3UnrecoveredReportCommandTests(TestCase):
+    """manage.py s3_unrecovered_report: S3-only selection, R2-mirrored exclusion,
+    per-feed grouping, filename extraction, scoping and CSV output."""
+
+    S3 = 'https://bucket.s3.amazonaws.com/shows/Ep%201%20Final.mp3'
+
+    def setUp(self):
+        self.network = Network.objects.create(name='Net', slug='net')
+        self.alpha = Podcast.objects.create(network=self.network, title='Alpha', slug='alpha')
+        self.beta = Podcast.objects.create(network=self.network, title='Beta', slug='beta')
+
+    def _episode(self, podcast, title, **fields):
+        fields.setdefault('audio_url_subscriber', self.S3)
+        return Episode.objects.create(
+            podcast=podcast, title=title, pub_date=timezone.now(),
+            raw_description='x', clean_description='x', **fields)
+
+    def _run(self, *args):
+        out = StringIO()
+        call_command('s3_unrecovered_report', *args, stdout=out, stderr=StringIO())
+        return out.getvalue()
+
+    def test_lists_unrecovered_s3_episodes_grouped_by_feed(self):
+        a = self._episode(self.alpha, 'Alpha One')
+        self._episode(self.beta, 'Beta One')
+        self._episode(self.alpha, 'On GDrive',
+                      audio_url_subscriber='https://docs.google.com/uc?id=x')
+        self._episode(self.alpha, 'Mirrored', r2_url='https://audio.test/m.mp3')
+        out = self._run()
+        self.assertLess(out.index('Alpha  (Net, alpha): 1 episode(s)'), out.index('Beta  (Net, beta)'))
+        self.assertIn(f'#{a.id}', out)
+        self.assertIn('file: Ep 1 Final.mp3', out)
+        self.assertIn(f'url:  {self.S3}', out)
+        self.assertNotIn('On GDrive', out)
+        self.assertNotIn('Mirrored', out)
+        self.assertIn('"unrecovered": 2', out)
+        self.assertIn('"mirrored_on_s3": 1', out)
+
+    def test_include_mirrored_marks_them(self):
+        self._episode(self.alpha, 'Mirrored', r2_url='https://audio.test/m.mp3')
+        out = self._run('--include-mirrored')
+        self.assertIn('Mirrored [R2]', out)
+        self.assertIn('"unrecovered": 0', out)
+
+    def test_podcast_scope_and_unknown_slug(self):
+        self._episode(self.alpha, 'Alpha One')
+        self._episode(self.beta, 'Beta One')
+        out = self._run('--podcast=beta')
+        self.assertIn('Beta One', out)
+        self.assertNotIn('Alpha One', out)
+        with self.assertRaises(CommandError):
+            self._run('--network=nope')
+
+    def test_csv_written_to_media_root(self):
+        import csv
+        import os
+        import tempfile
+        self._episode(self.alpha, 'Alpha One')
+        with tempfile.TemporaryDirectory() as tmp, self.settings(MEDIA_ROOT=tmp):
+            self._run('--csv')
+            with open(os.path.join(tmp, 's3_unrecovered_episodes.csv'), encoding='utf-8') as fh:
+                rows = list(csv.reader(fh))
+        self.assertEqual(rows[1][1], 'Alpha')
+        self.assertEqual(rows[1][6], 'Ep 1 Final.mp3')
+
+    def test_registered_in_console(self):
+        from pod_manager.admin_console.registry import REGISTRY
+        self.assertEqual(REGISTRY['s3_unrecovered_report'].category, 'Reports')
+
+
 class ExtractDescriptionChaptersCommandTests(TestCase):
     """manage.py extract_description_chapters: scope, preview/apply, leave-alone."""
 

@@ -278,6 +278,12 @@ REGISTRY = {
         name="generate_s3_report",
         category="Reports",
     ),
+    "s3_unrecovered_report": CommandSpec(
+        name="s3_unrecovered_report",
+        category="Reports",
+        # Read-only listing of episodes still on dead S3 with no R2 mirror, by feed.
+        # --network / --podcast auto-infer their pickers; --csv writes to MEDIA_ROOT.
+    ),
     "list_recurly_plans": CommandSpec(
         name="list_recurly_plans",
         category="Reports",

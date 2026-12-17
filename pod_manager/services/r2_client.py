@@ -13,6 +13,7 @@ R2 is S3-compatible but has a couple of mandatory quirks baked in below:
 """
 
 import logging
+from urllib.parse import quote, unquote
 
 import boto3
 from botocore.config import Config
@@ -90,8 +91,12 @@ def prefixed_key(key: str) -> str:
 
 
 def public_url(key: str) -> str:
-    """Full public URL for an object key, served via the R2 custom domain."""
-    return f"{settings.R2_PUBLIC_HOST}/{key.lstrip('/')}"
+    """Full public URL for an object key, served via the R2 custom domain.
+
+    The key is percent-encoded, so an uploaded file kept under its original name
+    ("Ep 12 – Final.mp3") gets a valid URL. Slug keys have nothing to encode, so
+    their URLs are unchanged."""
+    return f"{settings.R2_PUBLIC_HOST}/{quote(key.lstrip('/'), safe='/')}"
 
 
 def key_from_public_url(url: str) -> str:
@@ -103,5 +108,5 @@ def key_from_public_url(url: str) -> str:
     """
     host = settings.R2_PUBLIC_HOST
     if host and url.startswith(host):
-        return url[len(host):].lstrip("/")
+        return unquote(url[len(host):].lstrip("/"))
     return url

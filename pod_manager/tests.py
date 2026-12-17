@@ -7250,6 +7250,36 @@ class R2MirrorServiceTests(TestCase):
         self.assertEqual(result['status'], 'mirrored')
         self.assertTrue(result['r2_url'])
 
+    def _manual_upload(self, filename, content=b'named-upload'):
+        path = self._temp_audio(content)
+        client = _fake_r2_client([_not_found_error(), {}])
+        with mock.patch.object(r2_mirror, 'get_r2_client', return_value=client):
+            result = mirror_episode_audio(self.episode.id, local_path=path, force=True,
+                                          manual=True, filename=filename)
+        h = _hashlib.sha256(self._AUDIO_MAGIC + content).hexdigest()[:16]
+        return result, h
+
+    def test_manual_upload_keeps_the_uploaded_filename(self):
+        self.episode.audio_url_subscriber = None
+        self.episode.save(update_fields=['audio_url_subscriber'])
+        result, h = self._manual_upload('direct_016_edgar_wright_the_worlds_end.mp3')
+        self.assertEqual(
+            result['key'],
+            f"{self.network.id}/{self.podcast.id}/direct_016_edgar_wright_the_worlds_end-{h}.mp3")
+
+    def test_manual_upload_name_is_not_slugified_and_url_is_encoded(self):
+        result, h = self._manual_upload('Direct 016 – World’s End.M4A')
+        self.assertTrue(result['key'].endswith(f"/Direct 016 – World’s End-{h}.m4a"))
+        self.assertIn('/Direct%20016%20%E2%80%93%20World%E2%80%99s%20End-', result['r2_url'])
+        self.assertEqual(r2_mirror.key_from_public_url(result['r2_url']), result['key'])
+
+    def test_uploaded_filename_strips_paths_and_control_chars(self):
+        self.assertEqual(r2_mirror.uploaded_filename('C:\\Users\\me\\ep\x07 1.mp3'), 'ep 1.mp3')
+        self.assertEqual(r2_mirror.uploaded_filename('../..'), '')
+        long_name = r2_mirror.uploaded_filename('x' * 300 + '.mp3')
+        self.assertEqual(len(long_name), 200)
+        self.assertTrue(long_name.endswith('.mp3'))
+
     # -- upload + persist ----------------------------------------------------
     def test_mirror_uploads_and_persists(self):
         content = b'hello-audio'

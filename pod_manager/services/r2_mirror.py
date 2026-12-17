@@ -12,6 +12,7 @@ KEY INVARIANTS (section B / I):
   - Key = {prefix}{network_id}/{podcast_id}/{stem}-{shorthash}.mp3, where the
     shorthash is the first 16 hex of the SHA-256 of the audio bytes. A changed
     file -> a new hash -> a new key -> a new public URL (the cache-bust token).
+    An owner upload uses its own filename, unchanged, as the stem.
   - Episode.r2_url is the single source of truth. Re-versioning records the old
     key as an orphan (left in place); re-adoption clears an orphan row when a key
     becomes referenced again. Object stays immutable forever — keys never mutate.
@@ -108,10 +109,47 @@ def object_key_bare(episode, content_hash: str) -> str:
     return f"{episode.podcast.network_id}/{episode.podcast_id}/{safe_stem}-{shorthash}.{ext}"
 
 
-def _object_key(episode, content_hash: str) -> tuple[str, str]:
-    """Build the (prefixed_key, content_type) for an episode's mirror."""
-    bare = object_key_bare(episode, content_hash)
-    ext = bare.rsplit('.', 1)[-1]
+_MAX_UPLOAD_NAME = 200  # characters; R2 keys allow 1024 bytes, this leaves room
+
+
+def uploaded_filename(name: str) -> str:
+    """An uploaded file's own name, kept as the user had it: just the final path
+    component, with control characters removed, trimmed to a sane length (the
+    extension is kept). Empty if nothing usable is left."""
+    name = Path(str(name or '').replace('\\', '/')).name
+    name = ''.join(ch for ch in name if ch.isprintable()).strip()
+    if len(name) > _MAX_UPLOAD_NAME:
+        stem, dot, ext = name.rpartition('.')
+        if dot and len(ext) <= 10:
+            name = stem[:_MAX_UPLOAD_NAME - len(ext) - 1].rstrip() + '.' + ext
+        else:
+            name = name[:_MAX_UPLOAD_NAME]
+    return name if name not in ('', '.', '..') else ''
+
+
+def upload_key_bare(episode, content_hash: str, filename: str) -> str:
+    """The R2 key WITHOUT the bucket prefix for an owner-uploaded file:
+    {network_id}/{podcast_id}/{stem}-{shorthash}.{ext}, where stem is the uploaded
+    file's own name, unchanged (not slugified), so
+    direct_016_edgar_wright_the_worlds_end.mp3 is stored as
+    direct_016_edgar_wright_the_worlds_end-{shorthash}.mp3. The hash suffix is kept
+    as for every mirror: a corrected re-upload under the same name gets a new URL
+    (objects are cached as immutable). public_url() percent-encodes any spaces."""
+    stem, ext = _split_stem_ext(filename)
+    shorthash = content_hash[:_HASH_PREFIX_LEN]
+    return f"{episode.podcast.network_id}/{episode.podcast_id}/{stem}-{shorthash}.{ext}"
+
+
+def _object_key(episode, content_hash: str, filename: str = '') -> tuple[str, str]:
+    """Build the (prefixed_key, content_type) for an episode's mirror. With a
+    filename (an owner upload) the file keeps that name; otherwise the name is
+    derived from the source URL."""
+    if filename:
+        bare = upload_key_bare(episode, content_hash, filename)
+        _, ext = _split_stem_ext(filename)
+    else:
+        bare = object_key_bare(episode, content_hash)
+        ext = bare.rsplit('.', 1)[-1]
     content_type = _CONTENT_TYPE_BY_EXT.get(ext, 'audio/mpeg')
     return prefixed_key(bare), content_type
 
@@ -235,7 +273,8 @@ def _record_orphan(key: str, episode, reason: str):
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def mirror_episode_audio(episode_id: int, local_path=None, force: bool = False, manual: bool = False) -> dict:
+def mirror_episode_audio(episode_id: int, local_path=None, force: bool = False, manual: bool = False,
+                         filename: str = '') -> dict:
     """Mirror one episode's subscriber audio to R2.
 
     local_path : if given (e.g. transcription's temp MP3, or a manual owner
@@ -248,6 +287,9 @@ def mirror_episode_audio(episode_id: int, local_path=None, force: bool = False, 
                  that URL may be unset, or set but dead (e.g. a private feed
                  link that's since gone 404), and neither should block
                  attaching a freshly-supplied file. Requires local_path.
+    filename   : with manual, the name the file was uploaded under. The R2 object
+                 is named after it, unchanged ({stem}-{shorthash}.{ext}); without
+                 one the name is derived from the source URL as usual.
 
     Returns a small result dict: {'status': 'mirrored'|'deduped'|'skipped',
     'r2_url': ..., 'key': ..., 'reason': ...}. Raises MirrorSkipped for
@@ -315,7 +357,8 @@ def mirror_episode_audio(episode_id: int, local_path=None, force: bool = False, 
             raise MirrorSkipped(f"episode {episode_id} source is not recognized audio "
                                 f"(no audio signature in header)")
 
-        key, content_type = _object_key(episode, content_hash)
+        key, content_type = _object_key(
+            episode, content_hash, uploaded_filename(filename) if manual else '')
         new_url = public_url(key)
         client = get_r2_client()
         bucket = settings.R2_BUCKET

@@ -108,7 +108,8 @@ def _ingest_episode_audio(request, ep, audio_file):
             tmp.write(chunk)
         tmp.close()
         try:
-            result = mirror_episode_audio(ep.id, local_path=tmp.name, force=True, manual=True)
+            result = mirror_episode_audio(ep.id, local_path=tmp.name, force=True, manual=True,
+                                          filename=audio_file.name)
         except MirrorSkipped as exc:
             messages.error(request, f"Audio upload rejected: {exc}")
             return False

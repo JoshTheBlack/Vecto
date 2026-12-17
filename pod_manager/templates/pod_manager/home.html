@@ -82,8 +82,8 @@
                 <div class="card-body p-3 p-md-4">
                     <div class="d-flex gap-3 gap-md-4">
                         <div class="flex-shrink-0">
-                            {% if ep.podcast.image_url %}
-                                <img src="{{ ep.podcast.image_url }}" class="episode-art" alt="{{ ep.podcast.title }} artwork">
+                            {% if ep.podcast.display_image %}
+                                <img src="{{ ep.podcast.display_image }}" class="episode-art" alt="{{ ep.podcast.title }} artwork">
                             {% elif ep.podcast.network.display_default_image %}
                                 <img src="{{ ep.podcast.network.display_default_image }}" class="episode-art" alt="">
                             {% else %}
@@ -95,8 +95,8 @@
                             <div class="also-on mt-2" style="max-width:96px;">
                                 <span class="also-on-label" title="Also published in these feeds"><i class="bi bi-broadcast"></i></span>
                                 {% for cp in ep.cross_publications.all %}
-                                    {% if cp.podcast.image_url %}
-                                        <img src="{{ cp.podcast.image_url }}" class="also-on-art" alt="{{ cp.podcast.title }}"
+                                    {% if cp.podcast.display_image %}
+                                        <img src="{{ cp.podcast.display_image }}" class="also-on-art" alt="{{ cp.podcast.title }}"
                                              title="{{ cp.podcast.title }}" data-bs-toggle="tooltip" data-bs-placement="bottom">
                                     {% else %}
                                         <span class="also-on-art show-chip-fallback d-inline-flex" title="{{ cp.podcast.title }}"><i class="bi bi-mic-fill"></i></span>
@@ -146,7 +146,7 @@
                                         data-audio="{{ ep.raw_audio_url }}"
                                         data-title="{{ ep.title }}"
                                         data-show="{{ ep.podcast.title }}"
-                                        data-cover="{{ ep.podcast.image_url|default:ep.podcast.network.display_default_image|default:'' }}"
+                                        data-cover="{{ ep.podcast.display_image|default:ep.podcast.network.display_default_image|default:'' }}"
                                         data-link="{% url 'episode_detail' ep.id %}">
                                     <i class="bi bi-play-circle"></i> Play Episode
                                 </button>

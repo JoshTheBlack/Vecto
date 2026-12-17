@@ -201,8 +201,8 @@ class Command(BaseCommand):
                 return
 
             embed = discord.Embed(title=f"Search Results for '{query}'", color=discord.Color.gold())
-            if results[0].podcast and results[0].podcast.image_url:
-                embed.set_thumbnail(url=results[0].podcast.image_url)
+            if results[0].podcast and results[0].podcast.display_image:
+                embed.set_thumbnail(url=results[0].podcast.display_image)
             for ep in results:
                 network = ep.podcast.network
                 embed.add_field(

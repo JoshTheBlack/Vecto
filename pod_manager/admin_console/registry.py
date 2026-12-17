@@ -139,6 +139,13 @@ REGISTRY = {
         category="R2 / Storage",
         danger_fields=frozenset({"prune"}),
     ),
+    "mirror_podcast_artwork": CommandSpec(
+        name="mirror_podcast_artwork",
+        category="R2 / Storage",
+        # Copies feed artwork onto R2 as JPEGs and points the podcast at it; never
+        # replaces a creator's upload, and a failed fetch changes nothing, so --apply
+        # alone executes. --network / --podcast (int) auto-infer their pickers.
+    ),
     "verify_r2_media": CommandSpec(
         name="verify_r2_media",
         category="R2 / Storage",

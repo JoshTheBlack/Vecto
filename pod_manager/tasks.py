@@ -984,6 +984,27 @@ def task_mirror_episode_audio(self, episode_id: int, force: bool = False):
         raise self.retry(exc=exc, countdown=countdown)
 
 
+@shared_task(bind=True, max_retries=3, time_limit=300, acks_late=True, reject_on_worker_lost=True)
+def task_mirror_podcast_artwork(self, podcast_id: int, force: bool = False):
+    """Copy a podcast's feed artwork to R2 (services.podcast_art). Queued by ingest
+    when the feed's image changes and by removing a custom upload. A no-op for a
+    podcast with custom artwork. A bad image (ArtworkError) is logged, not retried:
+    the feed's URL keeps being shown until the next change or a manual re-run."""
+    from pod_manager.services.podcast_art import ArtworkError, mirror_feed_artwork
+    try:
+        result = mirror_feed_artwork(podcast_id, force=force)
+        logger.info("task_mirror_podcast_artwork: podcast %d -> %s (%s)",
+                    podcast_id, result['status'], result['reason'])
+        if result['status'] == 'mirrored':
+            from pod_manager.ingesters.default import _network_base_url
+            podcast = Podcast.objects.select_related('network').get(pk=podcast_id)
+            task_rebuild_podcast_shell.delay(podcast_id, _network_base_url(podcast.network))
+    except ArtworkError as exc:
+        logger.warning("task_mirror_podcast_artwork: podcast %d — %s", podcast_id, exc)
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=60 * (self.request.retries + 1))
+
+
 @shared_task(bind=True, max_retries=3, time_limit=1800, acks_late=True, reject_on_worker_lost=True)
 def task_rekey_episode_audio(self, episode_id: int):
     """Relocate an episode's R2 object to its current-parent key after a move.

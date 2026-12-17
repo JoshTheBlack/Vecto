@@ -14,8 +14,8 @@ hx-select="#boosted-region" from trying to find a region in a rows-only response
 <div class="accordion-item bg-black border-secondary mb-2 rounded">
     <h2 class="accordion-header" id="heading-{{ show.id }}">
         <button class="accordion-button collapsed bg-black text-light border-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#collapse-{{ show.id }}">
-            {% if show.image_url %}
-                <img src="{{ show.image_url }}" alt="cover" class="rounded me-3" style="width: 40px; height: 40px; object-fit: cover;">
+            {% if show.display_image %}
+                <img src="{{ show.display_image }}" alt="cover" class="rounded me-3" style="width: 40px; height: 40px; object-fit: cover;">
             {% endif %}
             <div class="d-flex flex-column">
                 <span class="fw-bold">{{ show.title }}</span>

@@ -351,8 +351,8 @@
                     
                     <div class="row align-items-stretch gx-3 mb-4">
                         <div class="col-md-auto text-center text-md-start mb-3 mb-md-0">
-                            {% if ep.podcast.image_url %}
-                                <img src="{{ ep.podcast.image_url }}" class="img-fluid rounded shadow-lg border border-secondary" style="max-width: 280px;">
+                            {% if ep.podcast.display_image %}
+                                <img src="{{ ep.podcast.display_image }}" class="img-fluid rounded shadow-lg border border-secondary" style="max-width: 280px;">
                             {% elif ep.podcast.network.display_default_image %}
                                 <img src="{{ ep.podcast.network.display_default_image }}" class="img-fluid rounded shadow-lg border border-secondary" style="max-width: 280px;">
                             {% else %}
@@ -364,8 +364,8 @@
                             <div class="also-on justify-content-center justify-content-md-start mt-2">
                                 <span class="also-on-label" title="Also published in these feeds"><i class="bi bi-broadcast me-1"></i>Also on</span>
                                 {% for cp in cross_targets %}
-                                    {% if cp.podcast.image_url %}
-                                        <img src="{{ cp.podcast.image_url }}" class="also-on-art" alt="{{ cp.podcast.title }}"
+                                    {% if cp.podcast.display_image %}
+                                        <img src="{{ cp.podcast.display_image }}" class="also-on-art" alt="{{ cp.podcast.title }}"
                                              title="{{ cp.podcast.title }}" data-bs-toggle="tooltip" data-bs-placement="bottom">
                                     {% else %}
                                         <span class="also-on-art show-chip-fallback d-inline-flex" title="{{ cp.podcast.title }}"><i class="bi bi-mic-fill"></i></span>
@@ -411,7 +411,7 @@
                                         </a>
                                     </div>
                                     {% if ep.audio_url_public %}
-                                    <div class="vecto-remote js-episode-remote{% if chapters %} has-chapters{% endif %}" data-link="{% url 'episode_detail' ep.id %}" data-audio="{{ ep.audio_url_public }}" data-title="{{ ep.title }}" data-show="{{ ep.podcast.title }}" data-cover="{{ ep.podcast.image_url|default:ep.podcast.network.display_default_image|default:'' }}" data-chapters="1">
+                                    <div class="vecto-remote js-episode-remote{% if chapters %} has-chapters{% endif %}" data-link="{% url 'episode_detail' ep.id %}" data-audio="{{ ep.audio_url_public }}" data-title="{{ ep.title }}" data-show="{{ ep.podcast.title }}" data-cover="{{ ep.podcast.display_image|default:ep.podcast.network.display_default_image|default:'' }}" data-chapters="1">
                                         <button type="button" class="vecto-remote-play" title="Play"><i class="bi bi-play-fill"></i></button>
                                         <span class="vecto-remote-time vecto-remote-cur">0:00</span>
                                         <div class="vecto-remote-track"><div class="vecto-remote-fill"></div></div>
@@ -419,7 +419,7 @@
                                     </div>
                                     {% endif %}
                                 {% elif ep.raw_audio_url %}
-                                <div class="vecto-remote js-episode-remote{% if chapters %} has-chapters{% endif %}" data-link="{% url 'episode_detail' ep.id %}" data-audio="{{ ep.raw_audio_url }}" data-title="{{ ep.title }}" data-show="{{ ep.podcast.title }}" data-cover="{{ ep.podcast.image_url|default:ep.podcast.network.display_default_image|default:'' }}" data-chapters="1">
+                                <div class="vecto-remote js-episode-remote{% if chapters %} has-chapters{% endif %}" data-link="{% url 'episode_detail' ep.id %}" data-audio="{{ ep.raw_audio_url }}" data-title="{{ ep.title }}" data-show="{{ ep.podcast.title }}" data-cover="{{ ep.podcast.display_image|default:ep.podcast.network.display_default_image|default:'' }}" data-chapters="1">
                                     <button type="button" class="vecto-remote-play" title="Play"><i class="bi bi-play-fill"></i></button>
                                     <span class="vecto-remote-time vecto-remote-cur">0:00</span>
                                     <div class="vecto-remote-track"><div class="vecto-remote-fill"></div></div>
@@ -473,7 +473,7 @@
                                     <div class="collapse mt-3" id="publicAudioCollapse">
                                         <div class="card card-body bg-dark border-secondary">
                                             <p class="small text-muted mb-2">Public (Ad-Supported) Audio:</p>
-                                            <div class="vecto-remote js-episode-remote" data-link="{% url 'episode_detail' ep.id %}" data-audio="{{ ep.audio_url_public }}" data-title="{{ ep.title }} (Ad-Supported)" data-show="{{ ep.podcast.title }}" data-cover="{{ ep.podcast.image_url|default:ep.podcast.network.display_default_image|default:'' }}">
+                                            <div class="vecto-remote js-episode-remote" data-link="{% url 'episode_detail' ep.id %}" data-audio="{{ ep.audio_url_public }}" data-title="{{ ep.title }} (Ad-Supported)" data-show="{{ ep.podcast.title }}" data-cover="{{ ep.podcast.display_image|default:ep.podcast.network.display_default_image|default:'' }}">
                                                 <button type="button" class="vecto-remote-play" title="Play"><i class="bi bi-play-fill"></i></button>
                                                 <span class="vecto-remote-time vecto-remote-cur">0:00</span>
                                                 <div class="vecto-remote-track"><div class="vecto-remote-fill"></div></div>

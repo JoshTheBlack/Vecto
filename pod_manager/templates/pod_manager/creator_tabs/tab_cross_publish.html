@@ -66,8 +66,8 @@
                                 <td>
                                     <div class="also-on">
                                         {% for cp in ep.cross_publications.all %}
-                                            {% if cp.podcast.image_url %}
-                                                <img src="{{ cp.podcast.image_url }}" class="also-on-art" alt="{{ cp.podcast.title }}" title="{{ cp.podcast.title }}">
+                                            {% if cp.podcast.display_image %}
+                                                <img src="{{ cp.podcast.display_image }}" class="also-on-art" alt="{{ cp.podcast.title }}" title="{{ cp.podcast.title }}">
                                             {% else %}
                                                 <span class="also-on-art show-chip-fallback d-inline-flex" title="{{ cp.podcast.title }}"><i class="bi bi-mic-fill"></i></span>
                                             {% endif %}

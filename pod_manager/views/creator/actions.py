@@ -32,7 +32,9 @@ from ...services.images import (
 )
 from ...services.episode_move import move_episodes
 from ...services.patreon import sync_network_patrons
+from ...services import podcast_art
 from ...tasks import (task_rebuild_episode_fragments,
+                      task_mirror_podcast_artwork,
                       task_rebuild_podcast_fragments,
                       task_rebuild_podcast_shell,
                       task_rekey_podcast_transcripts,
@@ -569,6 +571,49 @@ def handle_update_network_logo(request, current_network):
     handle_image_upload(request, current_network, 'logo_upload', label='Logo')
 
 
+def handle_update_show_artwork(request, current_network):
+    """Upload a show's own artwork, or remove it (remove=1) and go back to the feed's.
+
+    An upload replaces whatever is served (feed copy or an earlier upload) and is never
+    overwritten by ingest. Removing it clears the R2 object and queues a fresh copy of
+    the feed's artwork. The image is processed BEFORE anything is stored, so a bad file
+    leaves the current artwork in place. See services.podcast_art."""
+    show = get_object_or_404(Podcast, id=request.POST.get('show_id'), network=current_network)
+    base_url = request.build_absolute_uri('/')[:-1]
+
+    if request.POST.get('remove') == '1':
+        if show.has_custom_image:
+            podcast_art.remove_artwork(show)
+            if show.image_url:
+                task_mirror_podcast_artwork.delay(show.id)
+            task_rebuild_podcast_shell.delay(show.id, base_url)
+            messages.success(request, f"Custom artwork removed — {show.title} uses its feed's artwork again.")
+        return
+
+    upload = request.FILES.get('image_upload')
+    if not upload:
+        messages.error(request, "No image selected.")
+        return
+    size_err = image_size_error(upload, podcast_art.MAX_UPLOAD_BYTES)
+    if size_err:
+        messages.error(request, size_err)
+        return
+    try:
+        jpeg, side = podcast_art.process_artwork(upload)
+    except podcast_art.ArtworkError as exc:
+        messages.error(request, f"That image couldn't be used: {exc}. The current artwork is unchanged.")
+        return
+    podcast_art.store_artwork(show, jpeg, source_url='')
+    task_rebuild_podcast_shell.delay(show.id, base_url)
+    messages.success(request, f"Artwork updated for {show.title} ({side}×{side}).")
+    if side < podcast_art.APPLE_MIN_SIDE:
+        messages.warning(
+            request,
+            f"The artwork is {side}×{side}px. Apple Podcasts requires at least "
+            f"{podcast_art.APPLE_MIN_SIDE}×{podcast_art.APPLE_MIN_SIDE}; upload a larger image "
+            f"if this feed is listed there.")
+
+
 def handle_update_show(request, current_network):
     show_id = request.POST.get('show_id')
     show = get_object_or_404(Podcast, id=show_id, network=current_network)
@@ -850,6 +895,9 @@ def handle_move_episodes(request, current_network):
             required_tier=req_tier,
             image_url=inherited_image_url,
         )
+        if inherited_image_url:
+            # Its own R2 copy of the inherited artwork (it has no feed to do it).
+            task_mirror_podcast_artwork.delay(target_pod.id)
     else:
         target_pod = get_object_or_404(Podcast, id=target_podcast_id, network=current_network)
 
@@ -1036,6 +1084,7 @@ ACTION_HANDLERS = {
     'update_network_default_image': handle_update_network_default_image,
     'update_network_logo':  handle_update_network_logo,
     'update_show':          handle_update_show,
+    'update_show_artwork':  handle_update_show_artwork,
     'add_show':             handle_add_show,
     'dismiss_match_suggestion': handle_dismiss_match_suggestion,
     'commit_match_merge':   handle_commit_match_merge,

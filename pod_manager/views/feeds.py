@@ -232,7 +232,7 @@ def get_or_build_feed_shell(podcast, base_url, has_access):
     if shell: return shell
 
     title = f"{podcast.title} (Private)" if has_access else podcast.title
-    builder = RSSFeedBuilder(base_url, title, podcast.description or "", podcast.image_url, podcast.network, feed_type,
+    builder = RSSFeedBuilder(base_url, title, podcast.description or "", podcast.display_image, podcast.network, feed_type,
                              explicit=podcast.effective_explicit)
     raw_xml = builder.render()
 

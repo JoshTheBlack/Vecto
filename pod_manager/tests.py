@@ -15384,6 +15384,7 @@ class VerifyR2MediaCommandTests(TestCase):
             ('Network', 'custom_font_upload'), ('Network', 'default_image_upload'),
             ('Network', 'logo_upload'), ('NetworkMembership', 'custom_image_upload'),
             ('NetworkMix', 'image_upload'), ('NotFoundEntry', 'image_upload'),
+            ('Podcast', 'image_upload'),
             ('SupportLink', 'image_upload'), ('UserMix', 'image_upload'),
         })
 
@@ -18990,3 +18991,330 @@ class DbBackupKeyRotationTests(SimpleTestCase):
             self.db.load_restore_keys()
         self.assertIn('DB_BACKUP_KEY_PREVIOUS #1', str(ctx.exception))
         self.assertNotIn('fake-not-base64', str(ctx.exception))
+
+
+def _artwork_png(size=(100, 100), mode='RGB', color='red'):
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new(mode, size, color=color).save(buf, format='PNG')
+    return buf.getvalue()
+
+
+class _ArtworkMediaMixin:
+    """Each test writes artwork to its own throwaway MEDIA_ROOT (R2 is off in tests)."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.mkdtemp()
+        self._media = override_settings(MEDIA_ROOT=self.tmp)
+        self._media.enable()
+        self.network = Network.objects.create(name='Net', slug='artnet')
+        self.podcast = Podcast.objects.create(
+            network=self.network, title='Show', slug='show',
+            image_url='https://feeds.example.com/art.jpg')
+
+    def tearDown(self):
+        self._media.disable()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        super().tearDown()
+
+
+class PodcastArtworkProcessingTests(SimpleTestCase):
+    """process_artwork: what Apple Podcasts accepts (RGB JPEG, square, <=3000px)."""
+
+    def _process(self, data):
+        import io
+        from pod_manager.services import podcast_art
+        return podcast_art.process_artwork(io.BytesIO(data))
+
+    def _open(self, jpeg):
+        import io
+        from PIL import Image
+        img = Image.open(io.BytesIO(jpeg))
+        img.load()
+        return img
+
+    def test_transparent_png_is_flattened_to_rgb_jpeg(self):
+        jpeg, side = self._process(_artwork_png((50, 50), mode='RGBA', color=(0, 0, 0, 0)))
+        img = self._open(jpeg)
+        self.assertEqual((img.format, img.mode, side), ('JPEG', 'RGB', 50))
+        r, g, b = img.getpixel((25, 25))
+        self.assertGreater(min(r, g, b), 240)   # transparent → white, not black
+
+    def test_non_square_is_centre_cropped(self):
+        jpeg, side = self._process(_artwork_png((400, 100)))
+        self.assertEqual(side, 100)
+        self.assertEqual(self._open(jpeg).size, (100, 100))
+
+    def test_oversized_is_downscaled_never_upscaled(self):
+        from pod_manager.services import podcast_art
+        with mock.patch.object(podcast_art, 'MAX_SIDE', 64):
+            jpeg, side = self._process(_artwork_png((200, 200)))
+        self.assertEqual((side, self._open(jpeg).size), (64, (64, 64)))
+        jpeg, side = self._process(_artwork_png((30, 30)))
+        self.assertEqual(self._open(jpeg).size, (30, 30))
+
+    def test_junk_raises_artwork_error(self):
+        from pod_manager.services import podcast_art
+        with self.assertRaises(podcast_art.ArtworkError):
+            self._process(b'not an image at all')
+
+
+class PodcastArtworkStorageTests(_ArtworkMediaMixin, TestCase):
+
+    def test_display_image_falls_back_to_the_feed_url(self):
+        self.assertEqual(self.podcast.display_image, 'https://feeds.example.com/art.jpg')
+        self.assertFalse(self.podcast.has_custom_image)
+
+    def test_store_writes_a_versioned_jpg_and_deletes_the_old_one(self):
+        from pod_manager.services import podcast_art
+        podcast_art.store_artwork(self.podcast, b'jpeg-1')
+        first = self.podcast.image_upload.name
+        self.assertEqual(first, f'podcast-art/{self.network.pk}/{self.podcast.pk}/v1.jpg')
+        self.assertTrue(self.podcast.has_custom_image)
+        self.assertTrue(self.podcast.display_image.endswith('/v1.jpg'))
+
+        podcast_art.store_artwork(self.podcast, b'jpeg-2', source_url='https://feeds.example.com/art.jpg')
+        self.podcast.refresh_from_db()
+        self.assertTrue(self.podcast.image_upload.name.endswith('/v2.jpg'))
+        self.assertEqual(self.podcast.image_version, 2)
+        self.assertFalse(self.podcast.has_custom_image)   # a feed copy, not an upload
+        storage = self.podcast.image_upload.storage
+        self.assertFalse(storage.exists(first))
+        self.assertTrue(storage.exists(self.podcast.image_upload.name))
+
+    def test_store_invalidates_the_cached_feed_shells(self):
+        from pod_manager.services import podcast_art
+        cache.set(f'feed_shell_public_{self.podcast.pk}', 'x')
+        cache.set(f'feed_shell_private_{self.podcast.pk}', 'x')
+        podcast_art.store_artwork(self.podcast, b'jpeg')
+        self.assertIsNone(cache.get(f'feed_shell_public_{self.podcast.pk}'))
+        self.assertIsNone(cache.get(f'feed_shell_private_{self.podcast.pk}'))
+
+    def test_remove_clears_the_field_and_the_object(self):
+        from pod_manager.services import podcast_art
+        podcast_art.store_artwork(self.podcast, b'jpeg')
+        name = self.podcast.image_upload.name
+        storage = self.podcast.image_upload.storage
+        podcast_art.remove_artwork(self.podcast)
+        self.podcast.refresh_from_db()
+        self.assertFalse(self.podcast.image_upload)
+        self.assertFalse(storage.exists(name))
+        self.assertEqual(self.podcast.display_image, 'https://feeds.example.com/art.jpg')
+
+
+class PodcastArtworkMirrorTests(_ArtworkMediaMixin, TestCase):
+    """mirror_feed_artwork copies the feed's art to R2 and never touches an upload."""
+
+    def _mirror(self, force=False, data=None):
+        from pod_manager.services import podcast_art
+        with mock.patch.object(podcast_art, 'download_image',
+                               return_value=data or _artwork_png((80, 80))) as dl:
+            result = podcast_art.mirror_feed_artwork(self.podcast.pk, force=force)
+        return result, dl
+
+    def test_copies_feed_artwork_and_records_its_source(self):
+        result, dl = self._mirror()
+        self.assertEqual((result['status'], result['side']), ('mirrored', 80))
+        dl.assert_called_once_with('https://feeds.example.com/art.jpg')
+        self.podcast.refresh_from_db()
+        self.assertEqual(self.podcast.image_source_url, 'https://feeds.example.com/art.jpg')
+        self.assertTrue(self.podcast.image_upload.name.endswith('.jpg'))
+        self.assertFalse(self.podcast.has_custom_image)
+
+    def test_already_copied_is_skipped_unless_forced_or_the_feed_changed(self):
+        self._mirror()
+        result, dl = self._mirror()
+        self.assertEqual(result['status'], 'skipped')
+        dl.assert_not_called()
+        result, _ = self._mirror(force=True)
+        self.assertEqual((result['status'], result['reason']), ('mirrored', 'forced'))
+        Podcast.objects.filter(pk=self.podcast.pk).update(image_url='https://feeds.example.com/new.jpg')
+        result, dl = self._mirror()
+        self.assertEqual(result['reason'], 'feed artwork changed')
+        dl.assert_called_once_with('https://feeds.example.com/new.jpg')
+
+    def test_never_overwrites_custom_artwork_even_forced(self):
+        from pod_manager.services import podcast_art
+        podcast_art.store_artwork(self.podcast, b'creator-upload')
+        result, dl = self._mirror(force=True)
+        self.assertEqual((result['status'], result['reason']), ('skipped', 'custom artwork'))
+        dl.assert_not_called()
+
+    def test_failed_download_changes_nothing(self):
+        from pod_manager.services import podcast_art
+        with mock.patch.object(podcast_art, 'download_image',
+                               side_effect=podcast_art.ArtworkError('HTTP 404')):
+            with self.assertRaises(podcast_art.ArtworkError):
+                podcast_art.mirror_feed_artwork(self.podcast.pk)
+        self.podcast.refresh_from_db()
+        self.assertFalse(self.podcast.image_upload)
+        self.assertEqual(self.podcast.image_version, 0)
+
+    def test_download_refuses_private_hosts(self):
+        from pod_manager.services import podcast_art
+        with self.assertRaises(podcast_art.ArtworkError):
+            podcast_art.download_image('http://127.0.0.1/art.jpg')
+
+
+class CreatorShowArtworkUploadTests(_ArtworkMediaMixin, TestCase):
+    """Creator settings → Manage podcasts → a show's artwork form."""
+
+    def setUp(self):
+        super().setUp()
+        self.factory = RequestFactory()
+        self.owner = User.objects.create_user(username='artowner', email='ao@example.com')
+        self.network.owners.add(self.owner)
+
+    def _post(self, data):
+        req = _make_tenant_request(self.factory, self.network, method='post',
+                                   path='/creator/', data=data, user=self.owner)
+        with mock.patch('pod_manager.views.creator.actions.task_rebuild_podcast_shell') as shell, \
+                mock.patch('pod_manager.views.creator.actions.task_mirror_podcast_artwork') as mirror:
+            views.creator_settings(req)
+        self.podcast.refresh_from_db()
+        return req, shell, mirror
+
+    def _upload(self, data=None, name='art.png'):
+        return SimpleUploadedFile(name, data or _artwork_png((120, 80)), content_type='image/png')
+
+    def test_upload_stores_square_jpeg_as_custom_artwork(self):
+        from PIL import Image
+        req, shell, _ = self._post({'action': 'update_show_artwork', 'show_id': self.podcast.pk,
+                                    'image_upload': self._upload()})
+        self.assertTrue(self.podcast.has_custom_image)
+        self.assertTrue(self.podcast.image_upload.name.endswith('/v1.jpg'))
+        with self.podcast.image_upload.open('rb') as f:
+            img = Image.open(f)
+            self.assertEqual((img.format, img.size), ('JPEG', (80, 80)))
+        shell.delay.assert_called_once()
+        levels = [m.level_tag for m in get_messages(req)]
+        self.assertIn('warning', levels)   # 80px is below Apple's 1400px minimum
+
+    def test_unreadable_upload_keeps_the_current_artwork(self):
+        from pod_manager.services import podcast_art
+        podcast_art.store_artwork(self.podcast, b'existing')
+        before = self.podcast.image_upload.name
+        req, shell, _ = self._post({'action': 'update_show_artwork', 'show_id': self.podcast.pk,
+                                    'image_upload': self._upload(b'garbage')})
+        self.assertEqual(self.podcast.image_upload.name, before)
+        shell.delay.assert_not_called()
+        self.assertIn('error', [m.level_tag for m in get_messages(req)])
+
+    def test_remove_goes_back_to_the_feed_artwork(self):
+        from pod_manager.services import podcast_art
+        podcast_art.store_artwork(self.podcast, b'existing')
+        _, shell, mirror = self._post({'action': 'update_show_artwork',
+                                       'show_id': self.podcast.pk, 'remove': '1'})
+        self.assertFalse(self.podcast.image_upload)
+        self.assertEqual(self.podcast.display_image, 'https://feeds.example.com/art.jpg')
+        mirror.delay.assert_called_once_with(self.podcast.pk)
+        shell.delay.assert_called_once()
+
+    def test_remove_does_not_touch_a_feed_copy(self):
+        from pod_manager.services import podcast_art
+        podcast_art.store_artwork(self.podcast, b'copy', source_url=self.podcast.image_url)
+        _, _, mirror = self._post({'action': 'update_show_artwork',
+                                   'show_id': self.podcast.pk, 'remove': '1'})
+        self.assertTrue(self.podcast.image_upload)
+        mirror.delay.assert_not_called()
+
+    def test_other_networks_show_is_404(self):
+        other = Network.objects.create(name='Other', slug='other-art')
+        theirs = Podcast.objects.create(network=other, title='Theirs', slug='theirs')
+        req = _make_tenant_request(self.factory, self.network, method='post', path='/creator/',
+                                   data={'action': 'update_show_artwork', 'show_id': theirs.pk,
+                                         'image_upload': self._upload()}, user=self.owner)
+        with self.assertRaises(Http404):
+            views.creator_settings(req)
+
+    def test_show_form_renders_the_artwork_upload(self):
+        from django.template.loader import render_to_string
+        html = render_to_string('pod_manager/creator_tabs/_show_form.html',
+                                {'show': self.podcast, 'network': self.network})
+        self.assertIn('value="update_show_artwork"', html)
+        self.assertIn('hx-encoding="multipart/form-data"', html)
+        self.assertIn('name="image_upload"', html)
+
+
+class IngestQueuesArtworkMirrorTests(TestCase):
+    """A feed changing its artwork re-copies it to R2, unless a creator uploaded their own."""
+
+    RSS = ('<?xml version="1.0"?><rss version="2.0"><channel><title>Show</title>'
+           '<image><url>https://feeds.example.com/{art}</url><title>Show</title>'
+           '<link>https://example.com</link></image></channel></rss>')
+
+    def setUp(self):
+        self.network = Network.objects.create(name='Net', slug='ingest-art')
+        self.podcast = Podcast.objects.create(network=self.network, title='Show', slug='show',
+                                              public_feed_url='https://feeds.example.com/rss',
+                                              image_url='https://feeds.example.com/old.jpg')
+
+    def _ingest(self, art):
+        import feedparser
+        from io import StringIO
+        from pod_manager.ingesters import default as ingest
+        parsed = feedparser.parse(self.RSS.format(art=art))
+        with mock.patch.object(ingest, 'get_feed', return_value=parsed), \
+                mock.patch.object(ingest, 'task_rebuild_podcast_shell'), \
+                mock.patch('pod_manager.tasks.task_mirror_podcast_artwork') as mirror:
+            ingest.run_ingest(self.podcast, StringIO())
+        return mirror
+
+    def test_new_feed_artwork_queues_a_copy(self):
+        mirror = self._ingest('new.jpg')
+        self.podcast.refresh_from_db()
+        self.assertEqual(self.podcast.image_url, 'https://feeds.example.com/new.jpg')
+        mirror.delay.assert_called_once_with(self.podcast.pk)
+
+    def test_unchanged_artwork_queues_nothing(self):
+        self._ingest('old.jpg').delay.assert_not_called()
+
+    def test_custom_artwork_is_never_replaced(self):
+        Podcast.objects.filter(pk=self.podcast.pk).update(image_upload='podcast-art/x/v1.jpg')
+        self.podcast.refresh_from_db()
+        mirror = self._ingest('new.jpg')
+        mirror.delay.assert_not_called()
+
+
+class MirrorPodcastArtworkCommandTests(_ArtworkMediaMixin, TestCase):
+
+    def _run(self, *args):
+        out = StringIO()
+        call_command('mirror_podcast_artwork', *args, stdout=out)
+        return out.getvalue()
+
+    def test_preview_changes_nothing(self):
+        Podcast.objects.create(network=self.network, title='No art', slug='noart')
+        with mock.patch('pod_manager.services.podcast_art.download_image') as dl:
+            out = self._run()
+        dl.assert_not_called()
+        self.assertIn('would copy', out)
+        self.assertIn('1 with no artwork', out)
+        self.podcast.refresh_from_db()
+        self.assertFalse(self.podcast.image_upload)
+
+    def test_apply_copies_and_flags_small_art(self):
+        with mock.patch('pod_manager.services.podcast_art.download_image',
+                        return_value=_artwork_png((90, 90))):
+            out = self._run('--apply')
+        self.podcast.refresh_from_db()
+        self.assertEqual(self.podcast.image_source_url, 'https://feeds.example.com/art.jpg')
+        self.assertIn('Copied 1, failed 0; 1 below', out)
+
+    def test_apply_reports_failures_and_carries_on(self):
+        from pod_manager.services import podcast_art
+        with mock.patch('pod_manager.services.podcast_art.download_image',
+                        side_effect=podcast_art.ArtworkError('HTTP 404')):
+            out = self._run('--apply')
+        self.assertIn('FAILED', out)
+        self.assertIn('Copied 0, failed 1', out)
+
+    def test_unknown_network_errors(self):
+        with self.assertRaises(CommandError):
+            self._run('--network', 'nope')
+
+    def test_registered_in_console(self):
+        from pod_manager.admin_console.registry import REGISTRY
+        self.assertEqual(REGISTRY['mirror_podcast_artwork'].category, 'R2 / Storage')

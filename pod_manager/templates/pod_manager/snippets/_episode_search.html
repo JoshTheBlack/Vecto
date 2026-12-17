@@ -57,8 +57,8 @@ Submits GET to the home view.
                         <span class="show-filter-chips">
                             {% for podcast in podcasts %}{% if podcast.slug in selected_shows %}
                             <span class="show-chip" title="{{ podcast.title }}">
-                                {% if podcast.image_url %}
-                                    <img src="{{ podcast.image_url }}" alt="{{ podcast.title }}" class="show-chip-img">
+                                {% if podcast.display_image %}
+                                    <img src="{{ podcast.display_image }}" alt="{{ podcast.title }}" class="show-chip-img">
                                 {% else %}
                                     <span class="show-chip-img show-chip-fallback"><i class="bi bi-mic-fill"></i></span>
                                 {% endif %}
@@ -87,8 +87,8 @@ Submits GET to the home view.
                         <label class="show-filter-option" data-title="{{ podcast.title|lower }}">
                             <input type="checkbox" class="form-check-input show-filter-check" value="{{ podcast.slug }}"
                                    {% if podcast.slug in selected_shows %}checked{% endif %}>
-                            {% if podcast.image_url %}
-                                <img src="{{ podcast.image_url }}" alt="" class="show-filter-option-img" loading="lazy">
+                            {% if podcast.display_image %}
+                                <img src="{{ podcast.display_image }}" alt="" class="show-filter-option-img" loading="lazy">
                             {% else %}
                                 <span class="show-filter-option-img show-filter-option-fallback"><i class="bi bi-mic-fill"></i></span>
                             {% endif %}

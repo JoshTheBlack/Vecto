@@ -517,7 +517,20 @@ class PatreonTier(models.Model):
 
     def __str__(self):
         return f"{self.name} (${self.minimum_cents / 100:.2f})"
-    
+
+
+def podcast_artwork_path(instance, filename):
+    """R2 key for a podcast's artwork: podcast-art/<network>/<podcast>/v<N>.jpg.
+
+    Unlike the other images, the version is IN THE KEY rather than a ?v= query
+    string: Apple Podcasts wants an artwork URL ending in .jpg/.png, so the feed
+    URL can't carry a query. A new version is a new object, and
+    services.podcast_art deletes the previous one once the new one is committed.
+    The passed filename is ignored.
+    """
+    return f"podcast-art/{instance.network_id}/{instance.pk}/v{instance.image_version}.jpg"
+
+
 class Podcast(models.Model):
     network = models.ForeignKey(Network, on_delete=models.CASCADE, related_name='podcasts')
     title = models.TextField()
@@ -529,6 +542,17 @@ class Podcast(models.Model):
     required_tier = models.ForeignKey(PatreonTier, on_delete=models.SET_NULL, null=True, blank=True)
 
     image_url = models.URLField(max_length=2000, blank=True, help_text="Automatically populated from the RSS feed.")
+    # The artwork as served: a JPEG on R2 (see services.podcast_art). Either a copy of
+    # the feed's artwork (image_source_url = the feed URL it was copied from, re-copied
+    # when the feed changes it) or a creator upload (image_source_url blank), which
+    # stays until removed. Everything displays display_image, never image_url directly.
+    image_upload = models.ImageField(
+        upload_to=podcast_artwork_path, storage=select_media_storage, blank=True, null=True,
+        max_length=255, help_text="Artwork stored on R2 (feed copy or creator upload).")
+    image_version = models.IntegerField(default=0)
+    image_source_url = models.URLField(
+        max_length=2000, blank=True, default='',
+        help_text="Feed artwork URL the R2 copy was made from; blank = uploaded by a creator.")
 
     # Show-Specific Footers (e.g., Apple Podcasts Review Link for this specific show)
     show_footer_public = models.TextField(blank=True, help_text="Appended above the global public footer.")
@@ -613,6 +637,18 @@ class Podcast(models.Model):
     class Meta:
         unique_together = ('network', 'slug')
 
+    @property
+    def display_image(self):
+        """The artwork URL to show and to put in feeds: the R2 copy when there is
+        one, else the feed's own URL ('' if neither)."""
+        if self.image_upload:
+            return self.image_upload.url
+        return self.image_url or ''
+
+    @property
+    def has_custom_image(self):
+        """True when the artwork is a creator upload rather than a copy of the feed's."""
+        return bool(self.image_upload) and not self.image_source_url
 
     @property
     def effective_explicit(self) -> bool:

@@ -27,6 +27,27 @@ row and waits for #btn-import-<id> to land before starting the import.
     </div>
 </div>
 
+{% comment %}
+Artwork is its own form: the upload widget is a field that binds to its enclosing
+form, its Remove button posts remove=1 to the same action, and a nested form is
+invalid HTML. Remove is offered only for a creator upload; feed artwork follows the feed.
+{% endcomment %}
+<form method="POST" action="{% url 'creator_settings' %}?network={{ current_network.slug }}&tab=shows"
+      enctype="multipart/form-data" hx-encoding="multipart/form-data"
+      class="mb-4 border-bottom border-secondary pb-3">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="update_show_artwork">
+    <input type="hidden" name="show_id" value="{{ show.id }}">
+    {% if show.has_custom_image %}
+        {% include 'pod_manager/snippets/_image_upload.html' with name='image_upload' label='Artwork' required=True accept='image/jpeg,image/png,image/webp,image/gif' current_url=show.display_image preview_px=120 show_remove=True remove_confirm="Remove this custom artwork and go back to the feed's artwork?" help_text='Custom artwork — feed updates no longer change it. Saved as a square JPEG up to 3000×3000; Apple Podcasts needs at least 1400×1400.' %}
+    {% else %}
+        {% include 'pod_manager/snippets/_image_upload.html' with name='image_upload' label='Artwork' required=True accept='image/jpeg,image/png,image/webp,image/gif' current_url=show.display_image preview_px=120 help_text="Currently the feed's own artwork, which updates when the feed changes it. Uploading replaces it with your own. Saved as a square JPEG up to 3000×3000; Apple Podcasts needs at least 1400×1400." %}
+    {% endif %}
+    <button type="submit" class="btn btn-warning fw-bold btn-sm mt-2">
+        <i class="bi bi-cloud-upload"></i> {% if show.has_custom_image %}Replace Artwork{% else %}Upload Artwork{% endif %}
+    </button>
+</form>
+
 <form method="POST" action="{% url 'creator_settings' %}?network={{ current_network.slug }}&tab=shows">
     {% csrf_token %}
     <input type="hidden" name="action" value="update_show">

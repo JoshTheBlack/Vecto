@@ -671,12 +671,16 @@ def run_ingest(podcast, stdout, enhancer=None, force=False):
             stdout.write(f"  [Title Updated]: {cleaned_title}")
             needs_save = True
 
-    # Process and Update Artwork
+    # Process and Update Artwork. image_url records the feed's artwork; what is served
+    # is the R2 copy (Podcast.display_image), re-made below unless a creator uploaded
+    # their own artwork, which a feed change never replaces.
+    artwork_changed = False
     if feed_image and podcast.image_url != feed_image:
         logger.info(f"Updating podcast artwork for {podcast.title} to {feed_image}")
         podcast.image_url = feed_image
         stdout.write(f"  [Artwork Captured]: {feed_image}")
         needs_save = True
+        artwork_changed = True
 
     # Process and Update Description
     if feed_description:
@@ -691,6 +695,9 @@ def run_ingest(podcast, stdout, enhancer=None, force=False):
     if needs_save:
         podcast.save()
         task_rebuild_podcast_shell.delay(podcast.id, _network_base_url(podcast.network))
+        if artwork_changed and not podcast.has_custom_image:
+            from pod_manager.tasks import task_mirror_podcast_artwork
+            task_mirror_podcast_artwork.delay(podcast.id)
         if explicit_changed:
             # Episodes inheriting the show's rating changed what they publish: rebuild them.
             from pod_manager.tasks import task_rebuild_podcast_fragments

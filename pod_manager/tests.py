@@ -7788,6 +7788,95 @@ class S3UnrecoveredReportCommandTests(TestCase):
         self.assertEqual(REGISTRY['s3_unrecovered_report'].category, 'Reports')
 
 
+class ImportWpPostCommandTests(TestCase):
+    """manage.py import_wp_post: ID/URL parsing, field mapping from the WordPress
+    API record, draft default, duplicate guard and preview/apply. get_json is
+    patched so no request leaves the test."""
+
+    POST = {
+        'id': 24581,
+        'date': '2015-11-01T14:41:31', 'date_gmt': '2015-11-01T19:41:31',
+        'link': 'https://baldmove.com/direct/quentin-tarantino-reservoir-dogs/',
+        'title': {'rendered': 'Quentin Tarantino &#8211; Reservoir Dogs'},
+        'content': {'rendered': '<p>Reservoir Dogs is the first film.</p>'},
+        '_embedded': {'wp:term': [
+            [{'taxonomy': 'category', 'name': 'Direct'}],
+            [{'taxonomy': 'post_tag', 'name': 'Quentin Tarantino'},
+             {'taxonomy': 'post_tag', 'name': 'Reservoir Dogs'}],
+        ]},
+    }
+
+    def setUp(self):
+        network = Network.objects.create(name='Net', slug='net')
+        self.podcast = Podcast.objects.create(network=network, title='Direct', slug='direct')
+        self.calls = []
+
+    def _run(self, *args, post=None):
+        post = post or self.POST
+
+        def fake_get_json(url, params=None):
+            self.calls.append((url, params))
+            return 200, ([post] if params and 'slug' in params else post)
+
+        out = StringIO()
+        with mock.patch('pod_manager.management.commands.import_wp_post.get_json',
+                        side_effect=fake_get_json):
+            call_command('import_wp_post', *args, f'--podcast={self.podcast.id}',
+                         stdout=out, stderr=StringIO())
+        return out.getvalue()
+
+    def test_preview_creates_nothing(self):
+        out = self._run('24581')
+        self.assertIn('Quentin Tarantino – Reservoir Dogs', out)
+        self.assertIn('(none on the post)', out)
+        self.assertFalse(Episode.objects.exists())
+
+    def test_apply_creates_a_pinned_draft_without_audio(self):
+        self._run('24581', '--apply')
+        ep = Episode.objects.get()
+        self.assertEqual(ep.podcast, self.podcast)
+        self.assertEqual(ep.title, 'Quentin Tarantino – Reservoir Dogs')
+        self.assertEqual(ep.guid_private, 'https://baldmove.com/?p=24581')
+        self.assertEqual(ep.link, self.POST['link'])
+        self.assertEqual(ep.tags, ['Quentin Tarantino', 'Reservoir Dogs'])
+        self.assertEqual(ep.pub_date,
+                         datetime.datetime(2015, 11, 1, 19, 41, 31, tzinfo=datetime.timezone.utc))
+        self.assertFalse(ep.is_published)
+        self.assertIsNotNone(ep.podcast_pinned_at)
+        self.assertFalse(ep.audio_url_subscriber)
+        self.assertIn('Reservoir Dogs is the first film.', ep.clean_description)
+
+    def test_publish_flag_and_audio_on_the_post(self):
+        post = dict(self.POST, content={'rendered': '<p>x</p><audio><source src="https://x.test/a.mp3"></audio>'})
+        self._run('24581', '--apply', '--publish', post=post)
+        ep = Episode.objects.get()
+        self.assertTrue(ep.is_published)
+        self.assertEqual(ep.audio_url_subscriber, 'https://x.test/a.mp3')
+
+    def test_url_looks_up_by_slug_and_p_link_by_id(self):
+        self._run(self.POST['link'])
+        self.assertEqual(self.calls[-1][1]['slug'], 'quentin-tarantino-reservoir-dogs')
+        self._run('https://baldmove.com/?p=24581')
+        self.assertTrue(self.calls[-1][0].endswith('/posts/24581'))
+
+    def test_existing_episode_is_left_alone(self):
+        Episode.objects.create(podcast=self.podcast, title='Old', pub_date=timezone.now(),
+                               raw_description='x', guid_public='http://baldmove.com/?p=24581')
+        out = self._run('24581', '--apply')
+        self.assertIn('Already imported', out)
+        self.assertEqual(Episode.objects.count(), 1)
+
+    def test_rejects_foreign_urls_and_unknown_podcast(self):
+        with self.assertRaises(CommandError):
+            self._run('https://example.com/direct/x/')
+        with self.assertRaises(CommandError):
+            call_command('import_wp_post', '1', '--podcast=999999', stdout=StringIO())
+
+    def test_registered_in_console(self):
+        from pod_manager.admin_console.registry import REGISTRY
+        self.assertEqual(REGISTRY['import_wp_post'].category, 'Feeds')
+
+
 class ExtractDescriptionChaptersCommandTests(TestCase):
     """manage.py extract_description_chapters: scope, preview/apply, leave-alone."""
 

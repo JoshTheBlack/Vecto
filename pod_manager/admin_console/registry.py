@@ -73,6 +73,13 @@ REGISTRY = {
         # the typed-confirm gate (default locked-skip run is gate-free).
         danger_fields=frozenset({"bypass_lock"}),
     ),
+    "import_wp_post": CommandSpec(
+        name="import_wp_post",
+        category="Feeds",
+        # Creates one episode from a baldmove.com post (ID or URL), even with no audio,
+        # as a draft unless --publish; skips a post that already has an episode. Purely
+        # additive, so --apply alone executes. --podcast (int) gets the podcast picker by id.
+    ),
     "extract_description_chapters": CommandSpec(
         name="extract_description_chapters",
         category="Feeds",
